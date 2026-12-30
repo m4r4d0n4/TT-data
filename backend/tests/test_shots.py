@@ -56,3 +56,25 @@ def test_an_out_ball_that_falls_on_the_middle_of_the_table_is_not_placed():
 def test_a_ball_to_the_net_is_placed_across_it():
     path, nodes = lost("far", (60, -20, 20), (50, 137, 10), 0.3, "net")
     assert shots.missed(path, nodes, 0, "net", "far") == [102.5, 0.0]
+
+
+def test_faced_extracts_received_opponent_balls_with_spin_and_speed():
+    def shot(rally, time, mine, land, speed, spin, ends, last):
+        return dict(
+            rally=rally, time=time, mine=mine, land=land, speed=speed, spin=spin, ends=ends,
+            last=last,
+        )
+
+    sample = [
+        shot(0, 1.0, False, [50.0, 90.0], 38, "top", "in", False),
+        shot(0, 1.6, True, None, None, None, "net", True),
+        shot(1, 5.0, False, [120.0, 60.0], 22, "back", "in", False),
+        shot(1, 5.7, True, [80.0, 80.0], 30, "top", "in", False),
+        shot(2, 9.0, False, [20.0, 110.0], 44, "top", "in", True),
+    ]
+    out = shots.faced(sample)
+    assert [(b["rally"], b["spin"], b["speed"], b["how"]) for b in out] == [
+        (0, "top", 38, "net"),
+        (1, "back", 22, "back"),
+        (2, "top", 44, "none"),
+    ]

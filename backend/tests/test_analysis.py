@@ -401,3 +401,33 @@ def test_fast_3d_skips_gaps_and_enabling_them_queues_only_gaps(fake_bodies):
             time.sleep(0.05)
         assert after["ready"] == [0, 2, 3, 1000]
         assert asked == [[0, 2, 3], [1000]]
+
+
+def test_ball_trends_aggregates_received_balls_from_ready_matches(setup, monkeypatch):
+    from tt_data.pipeline import report as report_mod
+
+    app, _ = setup
+    rally = dict(start=5, serve=6, end=8, hits=2)
+    stroke = dict(time=6.2, rally=0, mine=True, kind="serve", sure=True)
+    monkeypatch.setattr(
+        analysis.strokes, "derive", lambda *_: dict(bounces=[], strokes=[stroke], sides=["near"])
+    )
+    compute = analysis.compute
+    monkeypatch.setattr(analysis, "compute", lambda *a: compute(*a) | dict(rallies=[rally]))
+    sample_shots = [
+        dict(rally=0, time=6.5, mine=False, land=[40.0, 100.0], speed=35, spin="top", ends="in",
+             last=False),
+        dict(rally=0, time=7.0, mine=True, land=None, speed=None, spin=None, ends="net", last=True),
+    ]
+    real_build = report_mod.build
+    monkeypatch.setattr(
+        report_mod, "build", lambda *a, **kw: real_build(*a, **kw) | dict(shots=sample_shots)
+    )
+    with TestClient(app) as client:
+        ready(client)
+        res = client.get("/api/trends/balls")
+        assert res.status_code == 200
+        matches = res.json()["matches"]
+        assert len(matches) == 1 and matches[0]["id"] == "m1"
+        assert matches[0]["balls"][0]["spin"] == "top"
+        assert matches[0]["balls"][0]["how"] == "net"

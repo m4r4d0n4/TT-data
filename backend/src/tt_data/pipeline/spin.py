@@ -4,9 +4,13 @@ The spin itself cannot be seen, but it bends the flight: topspin pushes the ball
 backspin holds it up. The flight is fitted to the image with the spin as one more unknown.
 """
 
+import json
+import uuid
+from pathlib import Path
+
 import numpy as np
 
-from . import flight, space, strokes
+from . import flight, report, space, story, strokes
 
 # Bump when the results change so that the stored ones are made again.
 VERSION = 1
@@ -77,8 +81,18 @@ def name(spin, doubt):
     return "top" if spin > 0 else "back"
 
 
+def _is_rally_hit(node):
+    if "event" in node:
+        return node["event"] == "hit"
+    return node.get("kind") == "hit"
+
+
+def _is_bounce(node):
+    return (node.get("kind") or node.get("event")) == "bounce"
+
+
 def strokes_of(rally, ball, camera, scale=1.0):
-    """Spin of the strokes of a rally of the plan: (time, side, name).
+    """Spin of the strokes of a rally of the plan or story: (time, side, name).
 
     The serve is left out: it bounces first on the side of who serves.
     """
@@ -87,10 +101,10 @@ def strokes_of(rally, ball, camera, scale=1.0):
     times = np.array([n["time"] for n in nodes])
     pushes = np.array(rally["pushes"])
     for i in range(1, len(nodes) - 1):
-        if nodes[i]["kind"] != "hit":
+        if not _is_rally_hit(nodes[i]):
             continue
         kind = None
-        if nodes[i + 1]["kind"] == "bounce" and checks[i] == "seen":
+        if _is_bounce(nodes[i + 1]) and checks[i] == "seen":
             start, end = times[i], times[i + 1]
             seen = ball[(ball[:, 0] > start + 0.015) & (ball[:, 0] < end - 0.01)]
             if len(seen):
@@ -117,3 +131,59 @@ def of_match(plan, camera, trail):
         for rally in plan["rallies"]
         for time, side, kind in strokes_of(rally, ball, camera, plan["width"] / 1920)
     ]
+
+
+def of_story(told, data, results, width, height):
+    """Spin of every rally stroke directly from ``story.json``, without needing 3D scenes."""
+    if not told or not told.get("camera") or not told.get("rallies"):
+        return []
+    camera = story.camera_from(told["camera"])
+    size = np.array([1, width, height])
+    ball = np.array(strokes.path_of(data.get("trail", ())), dtype=float).reshape(-1, 3) * size
+    sides = data["sides"]
+    found = []
+    for index, stories in enumerate(told["rallies"]):
+        winner = results[index][0]
+        if winner == "none":
+            continue
+        tale, _ = story.pick(stories, report.end_of(winner, sides[index]))
+        if not tale or tale["checks"].count("wrong") > 0.45 * len(tale["checks"]):
+            continue
+        for time, side, kind in strokes_of(tale, ball, camera, width / 1920):
+            found.append(dict(rally=index, time=time, mine=side == sides[index], spin=kind))
+    return found
+
+
+def load_or_compute(folder, told, data, results, width, height):
+    """Reuse stored spins from 3D scenes or ``spins.json``, computing once if missing."""
+    from . import scenes
+
+    folder = Path(folder)
+    wanted = told.get("signature")
+    index_path = folder / "scenes" / "index.json"
+    try:
+        index = json.loads(index_path.read_text(encoding="utf-8"))
+        if (
+            index.get("signature") == scenes.signature(wanted)
+            and index.get("spins", {}).get("version") == VERSION
+        ):
+            return index["spins"]["strokes"]
+    except (OSError, ValueError):
+        pass
+    spins_path = folder / "spins.json"
+    try:
+        saved = json.loads(spins_path.read_text(encoding="utf-8"))
+        if saved.get("version") == VERSION and saved.get("story") == wanted:
+            return saved["strokes"]
+    except (OSError, ValueError):
+        pass
+    found = of_story(told, data, results, width, height)
+    if told.get("camera") and folder.is_dir():
+        tmp = spins_path.with_name(uuid.uuid4().hex + ".tmp")
+        try:
+            payload = dict(version=VERSION, story=wanted, strokes=found)
+            tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+            tmp.replace(spins_path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return found
