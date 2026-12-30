@@ -2,6 +2,7 @@
 
 from collections import Counter
 
+from . import insights
 from .calibration import TABLE_LENGTH_CM, TABLE_WIDTH_CM
 from .scoreboard import finished
 from .scoring import set_numbers, steps
@@ -310,7 +311,7 @@ def build(data, strokes, points, told=None, spins=None):
             cells["mine_won"][last[True]] += 1
         if winner == "rival" and False in last:
             cells["rival_lost"][last[False]] += 1
-    return dict(
+    built = dict(
         rallies=rallies,
         zones={
             name: [[count[x, depth] for x in range(3)] for depth in range(3)]
@@ -321,6 +322,7 @@ def build(data, strokes, points, told=None, spins=None):
         left=points["left"],
         confirmed=points["confirmed"],
     )
+    return built | insights.summarize(rallies, built["shots"])
 
 
 def match_summary(rep: dict) -> dict:
