@@ -9,12 +9,16 @@ and leaves ``story.json`` next to the analysis.
 """
 
 import json
+import multiprocessing
+import os
 import sys
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import OrderedDict
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import asdict, replace
 from pathlib import Path
 from threading import Lock
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -280,8 +284,41 @@ def read(folder, wanted):
     return kept if kept.get("signature") == wanted else None
 
 
-def prepare(job, progress=lambda share: None):
-    """Tell every rally of a match."""
+_WORKER_CTX: tuple | None = None
+
+
+_BLAS_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS")
+
+
+def _default_workers() -> int:
+    """CPU worker count for parallel rally solving, bounded to keep RAM footprint small."""
+    raw = os.environ.get("TT_STORY_WORKERS")
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    return min(4, max(1, (os.cpu_count() or 2) // 2))
+
+
+def _init_worker(camera_desc, scale, size_xy, ear_data) -> None:
+    global _WORKER_CTX
+    camera = camera_from(camera_desc)
+    size = np.asarray(size_xy, dtype=float)
+    ear = SimpleNamespace(peaks=ear_data[0], loud=ear_data[1]) if ear_data else None
+    _WORKER_CTX = (camera, scale, size, ear)
+
+
+def _tell_rally(task, ctx=None):
+    camera, scale, size, ear = ctx or _WORKER_CTX
+    index, rally, hits, sights_slice, bounces_slice, poses_slice, hands = task
+    people = People(poses_slice, camera, size, hands)
+    found = tell(camera, sights_slice, rally, hits, bounces_slice, people, scale, ear)
+    return index, {side: pack(story, scale) for side, story in found.items()}
+
+
+def prepare(job, progress=lambda share: None, workers=None):
+    """Tell every rally of a match, using CPU worker processes when helpful."""
     folder, video = Path(job["match"]), job["video"]
     if read(folder, job["story"]):
         return
@@ -295,21 +332,82 @@ def prepare(job, progress=lambda share: None):
     ear = sound.listen(video, [b["time"] for b in data["bounces"] if not b.get("estimated")])
     path = strokes.path_of(data["trail"])
     sights = np.array([(t, x * size[0], y * size[1]) for t, x, y in path]).reshape(-1, 3)
-    bounces = [(b["time"], b["zone"]["half"]) for b in data["bounces"]]
+    sights_t = sights[:, 0].tolist() if len(sights) else []
+    bounces = sorted(((b["time"], b["zone"]["half"]) for b in data["bounces"]), key=lambda b: b[0])
+    bounce_t = [b[0] for b in bounces]
     times = [p["time"] for p in data["poses"]]
     rival = hand_of_rival(data, np.array(path).reshape(-1, 3))
-    told = []
-    for index, rally in enumerate(data["rallies"]):
-        around = slice(bisect_left(times, rally["start"] - 1), bisect_left(times, rally["end"] + 1))
+    hits_by_rally: dict[int, list[tuple[float, str]]] = {}
+    for stroke in data["strokes"]:
+        hits_by_rally.setdefault(stroke["rally"], []).append((stroke["time"], stroke["side"]))
+
+    rallies = data["rallies"]
+    tasks = []
+    for index, rally in enumerate(rallies):
+        start, end = rally["start"] - EDGE, rally["end"] + EDGE
+        s_lo, s_hi = bisect_left(sights_t, start), bisect_right(sights_t, end)
+        b_lo, b_hi = bisect_left(bounce_t, start), bisect_right(bounce_t, end)
+        p_lo = bisect_left(times, rally["start"] - 1)
+        p_hi = bisect_left(times, rally["end"] + 1)
         mine = data["sides"][index]
         hands = {side: job["hand"] if side == mine else rival for side in SIDES}
-        people = People(data["poses"][around], camera, size, hands)
-        hits = [(s["time"], s["side"]) for s in data["strokes"] if s["rally"] == index]
-        found = tell(camera, sights, rally, hits, bounces, people, scale, ear)
-        told.append({side: pack(story, scale) for side, story in found.items()})
-        progress((index + 1) / len(data["rallies"]))
+        tasks.append(
+            (
+                index,
+                rally,
+                hits_by_rally.get(index, []),
+                sights[s_lo:s_hi],
+                bounces[b_lo:b_hi],
+                data["poses"][p_lo:p_hi],
+                hands,
+            )
+        )
+
+    total = len(tasks)
+    told: list[dict] = [{} for _ in range(total)]
+    n_workers = max(1, _default_workers() if workers is None else int(workers))
+    camera_desc = describe_camera(camera)
+    if n_workers <= 1 or total <= 1:
+        ctx = (camera, scale, size, ear)
+        for done, task in enumerate(tasks, 1):
+            idx, packed = _tell_rally(task, ctx=ctx)
+            told[idx] = packed
+            progress(done / total)
+    else:
+        ear_data = (ear.peaks, ear.loud) if ear is not None else None
+        mp_ctx = multiprocessing.get_context("spawn")
+        # Submit longest rallies first (LPT) so slow points never sit at the tail of the pool.
+        ordered = sorted(tasks, key=lambda t: t[1]["end"] - t[1]["start"], reverse=True)
+        prev_env = {k: os.environ.get(k) for k in _BLAS_VARS}
+        for var in _BLAS_VARS:
+            os.environ[var] = "1"
+        try:
+            pool = ProcessPoolExecutor(
+                max_workers=min(n_workers, total),
+                mp_context=mp_ctx,
+                initializer=_init_worker,
+                initargs=(camera_desc, scale, size.tolist(), ear_data),
+            )
+            futures = [pool.submit(_tell_rally, task) for task in ordered]
+            try:
+                for done, fut in enumerate(as_completed(futures), 1):
+                    idx, packed = fut.result()
+                    told[idx] = packed
+                    progress(done / total)
+            except BaseException:
+                pool.shutdown(wait=True, cancel_futures=True)
+                raise
+            else:
+                pool.shutdown(wait=True)
+        finally:
+            for var, old in prev_env.items():
+                if old is None:
+                    os.environ.pop(var, None)
+                else:
+                    os.environ[var] = old
+
     result = dict(
-        signature=job["story"], camera=describe_camera(camera), heard=ear is not None, rallies=told
+        signature=job["story"], camera=camera_desc, heard=ear is not None, rallies=told
     )
     draft = folder / "story.tmp"
     draft.write_text(json.dumps(result, separators=(",", ":")), encoding="utf-8")
@@ -319,4 +417,6 @@ def prepare(job, progress=lambda share: None):
 
 
 if __name__ == "__main__":
+    for var in _BLAS_VARS:
+        os.environ.setdefault(var, "1")
     prepare(json.loads(Path(sys.argv[1]).read_text()), lambda s: print(f"{s:.3f}", flush=True))
