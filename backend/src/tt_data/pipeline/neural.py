@@ -1,8 +1,10 @@
 """WASB ball detector (Uplifting Table Tennis weights) and bounces from its trajectory."""
 
+from contextlib import suppress
 from functools import lru_cache
 from math import hypot
-from threading import Lock
+from queue import Empty, Full, Queue
+from threading import Event, Lock, Thread
 
 import cv2
 import numpy as np
@@ -13,7 +15,8 @@ from .occlusion import recover
 # Network input. A 960x576 crop of a 1080p frame keeps the scale used in training.
 SIZE = (640, 384)
 CROP = (960, 576)
-BATCH = 8
+BATCH = 16
+PREFETCH = 32
 MIN_CONFIDENCE = 0.5
 # Between points the ball is held or out of sight. One frame in PROBE is checked first and
 # only the REACH frames around a ball that travels MOVED pixels are analysed in full.
@@ -141,7 +144,62 @@ def bounces(points, run, scale):
     return sorted(kept, key=lambda f: f[1])
 
 
-def scan(path, corners, start, end, weights, sample=None, trail=None):
+def _iter_crops(cap, left, top, width, height, end):
+    """Decode and resize table crops on a worker thread so CPU decode overlaps GPU inference."""
+    sentinel = object()
+    buf: Queue = Queue(maxsize=PREFETCH)
+    stop = Event()
+    err: list[BaseException] = []
+
+    def reader() -> None:
+        try:
+            while not stop.is_set():
+                ok, image = cap.read()
+                time = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+                if not ok or time > end:
+                    break
+                crop = image[top : top + height, left : left + width]
+                crop = cv2.cvtColor(cv2.resize(crop, SIZE), cv2.COLOR_BGR2RGB)
+                item = (time, crop)
+                while not stop.is_set():
+                    try:
+                        buf.put(item, timeout=0.1)
+                        break
+                    except Full:
+                        continue
+        except BaseException as exc:  # noqa: BLE001
+            err.append(exc)
+        finally:
+            while True:
+                try:
+                    buf.put(sentinel, timeout=0.1)
+                    break
+                except Full:
+                    if stop.is_set():
+                        with suppress(Empty):
+                            buf.get_nowait()
+
+    thread = Thread(target=reader, daemon=True)
+    thread.start()
+    try:
+        while True:
+            item = buf.get()
+            if item is sentinel:
+                break
+            yield item
+        if err:
+            raise err[0]
+    finally:
+        stop.set()
+        while True:
+            try:
+                buf.get_nowait()
+            except Empty:
+                break
+        thread.join(timeout=5.0)
+
+
+def scan(path, corners, start, end, weights, sample=None, trail=None, on_time=None):
     """Same contract as ball.scan, using the neural detector."""
     if not weights or not weights.is_file():
         raise Unavailable("Faltan los pesos de WASB")
@@ -201,23 +259,31 @@ def scan(path, corners, start, end, weights, sample=None, trail=None):
                 crops[i] = None
             released = max(released, keep)
 
-        cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000)
-        while True:
-            ok, image = cap.read()
-            time = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
-            if not ok or time > end:
-                break
-            if sample:
-                sample(time, image)
-            crop = image[top : top + height, left : left + width]
-            crop = cv2.cvtColor(cv2.resize(crop, SIZE), cv2.COLOR_BGR2RGB)
+        def push(time, crop):
+            if on_time is not None:
+                on_time(time)
             if crops and np.abs(crops[-1].astype(np.int16) - crop).mean() < 0.35:
                 # Repeated frames carry no motion. Keep the instant of the last copy.
                 times[-1] = time
-                continue
+                return
             times.append(time)
             crops.append(crop)
             flush()
+
+        cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000)
+        if sample is None:
+            for time, crop in _iter_crops(cap, left, top, width, height, end):
+                push(time, crop)
+        else:
+            while True:
+                ok, image = cap.read()
+                time = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+                if not ok or time > end:
+                    break
+                sample(time, image)
+                crop = image[top : top + height, left : left + width]
+                crop = cv2.cvtColor(cv2.resize(crop, SIZE), cv2.COLOR_BGR2RGB)
+                push(time, crop)
         flush(last=True)
     finally:
         cap.release()

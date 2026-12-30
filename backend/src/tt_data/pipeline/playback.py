@@ -45,13 +45,14 @@ def filter_events(events, skeletons):
     return kept
 
 
-def track_ball(path, table, start, end, weights, sample=None, trail=None):
+def track_ball(path, table, start, end, weights, sample=None, trail=None, on_time=None):
     """Neural tracking when available; returns (bounces, whether it was used)."""
     seen = [] if trail is None else trail
     try:
-        return neural.scan(path, table, start, end, weights, sample, seen), True
+        return neural.scan(path, table, start, end, weights, sample, seen, on_time=on_time), True
     except neural.Unavailable as exc:
         logger.warning("Detector neuronal no disponible, uso el clásico: %s", exc)
         # The shirt filter only makes sense for the colour-based detector.
         seen.clear()
-        return ball.scan(path, table, start, end, sample, trail), False
+        cb = sample if sample is not None else ((lambda t, _: on_time(t)) if on_time else None)
+        return ball.scan(path, table, start, end, cb, trail), False
