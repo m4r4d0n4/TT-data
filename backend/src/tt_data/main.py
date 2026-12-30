@@ -685,19 +685,41 @@ def create_app(
     @app.get("/api/matches/{match_id}/table")
     def find_table(match_id: str) -> dict:
         """Where the table seems to be, or nothing if it has to be marked by hand."""
-        from tt_data.pipeline import table
+        from tt_data.pipeline import strokes, table
 
         path = ready_match_video(match_id)
+        match = get_match_or_404(match_id)
         kept = path.with_name("table.json")
         with table_lock:
             if kept.is_file():
-                return json.loads(kept.read_text(encoding="utf-8"))
-            try:
-                found = table.search(path, table.looker(table_model))
-            except table.Unavailable:
-                return dict(found=None)
-            kept.write_text(json.dumps(dict(found=found)), encoding="utf-8")
-        return dict(found=found)
+                payload = json.loads(kept.read_text(encoding="utf-8"))
+            else:
+                try:
+                    found = table.search(path, table.looker(table_model))
+                except table.Unavailable:
+                    return dict(found=None)
+                payload = dict(found=found)
+                kept.write_text(json.dumps(payload), encoding="utf-8")
+        found = payload.get("found")
+        if found and found.get("corners"):
+            source = store.get_source(match.source_id)
+            proxy = store.source_proxy_path(match.source_id) if source else None
+            refs = tuple(
+                (proxy, m.reference_time_sec, (m.bbox.x1, m.bbox.y1, m.bbox.x2, m.bbox.y2))
+                for m in (source.player_references if source and proxy and proxy.exists() else [])
+                if not m.excluded
+            )
+            if refs:
+                side = strokes.guess_initial_side(
+                    path,
+                    found["corners"],
+                    refs,
+                    settings.data_dir / "weights",
+                    match.duration_sec,
+                )
+                if side:
+                    return dict(payload, player_side=side)
+        return payload
 
     @app.put("/api/matches/{match_id}/calibration", response_model=CalibrationResult)
     def save_calibration(match_id: str, cfg: CalibrationConfig) -> CalibrationResult:
