@@ -13,7 +13,8 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -104,6 +105,23 @@ def _raise_if_yt_signin(exc: Exception) -> None:
         ) from exc
 
 
+@contextmanager
+def _cookie_copy(cookiefile: Path | None) -> Iterator[Path | None]:
+    """Give yt-dlp an isolated 0600 copy so it never mutates or races on the user's file."""
+    if cookiefile is None or not cookiefile.is_file():
+        yield None
+        return
+    fd, tmp_name = tempfile.mkstemp(prefix=".yt-cookies-run-")
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(tmp_path, 0o600)
+        with os.fdopen(fd, "wb") as out, cookiefile.open("rb") as src:
+            shutil.copyfileobj(src, out)
+        yield tmp_path
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
 def _noop(_p: float, _m: str) -> None:
     return None
 
@@ -188,7 +206,7 @@ def fetch_metadata(url: str, cookiefile: Path | None = None) -> VideoMetadata:
     import yt_dlp
 
     try:
-        with yt_dlp.YoutubeDL(_base_ydl_opts(cookiefile)) as ydl:
+        with _cookie_copy(cookiefile) as cookies, yt_dlp.YoutubeDL(_base_ydl_opts(cookies)) as ydl:
             info = ydl.extract_info(url, download=False)
     except Exception as exc:
         _raise_if_yt_signin(exc)
@@ -261,16 +279,17 @@ def download_proxy(
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     stem = dest.stem
-    opts = _base_ydl_opts(cookiefile) | {
-        "format": proxy_format(height),
-        "outtmpl": str(dest.parent / f"{stem}.%(ext)s"),
-        "merge_output_format": "mp4",
-        "progress_hooks": [_progress_hook(progress, 0.05, 0.95, f"Proxy {height}p")],
-        "overwrites": True,
-    }
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            ydl.download([url])
+        with _cookie_copy(cookiefile) as cookies:
+            opts = _base_ydl_opts(cookies) | {
+                "format": proxy_format(height),
+                "outtmpl": str(dest.parent / f"{stem}.%(ext)s"),
+                "merge_output_format": "mp4",
+                "progress_hooks": [_progress_hook(progress, 0.05, 0.95, f"Proxy {height}p")],
+                "overwrites": True,
+            }
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.download([url])
     except Exception as exc:
         _raise_if_yt_signin(exc)
         raise
@@ -341,54 +360,64 @@ def download_section(
     stem = dest.stem
     label = f"Tramo {max_height}p"
     progress(0.02, f"Preparando descarga {start_sec:.0f}-{end_sec:.0f} s en {max_height}p")
-    base = _base_ydl_opts(cookiefile) | {
-        "format": hq_format(max_height),
-        "merge_output_format": "mp4",
-        "overwrites": True,
-    }
-    try:
-        with yt_dlp.YoutubeDL(base) as ydl:
-            info = ydl.extract_info(url, download=False)
-    except Exception as exc:
-        _raise_if_yt_signin(exc)
-        raise
-    if info is None:
-        raise RuntimeError("yt-dlp no devolvió metadatos")
-    duration = float(info.get("duration") or 0.0)
-    formats = info.get("requested_formats") or [info]
-    total_bytes = float(sum(f.get("filesize") or f.get("filesize_approx") or 0 for f in formats))
-    section = end_sec - start_sec
-
-    if use_full_download(section, duration, total_bytes, precise_cuts):
-        full_stem = f"{stem}.full"
-        opts = base | {
-            "outtmpl": str(dest.parent / f"{full_stem}.%(ext)s"),
-            "progress_hooks": [_progress_hook(progress, 0.05, 0.9, label)],
+    with _cookie_copy(cookiefile) as cookies:
+        base = _base_ydl_opts(cookies) | {
+            "format": hq_format(max_height),
+            "merge_output_format": "mp4",
+            "overwrites": True,
         }
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            ydl.process_ie_result(info, download=True)
-        full = _find_output(dest.parent, full_stem)
-        progress(0.92, "Recortando el tramo")
-        if start_sec <= 0.5 and end_sec >= duration - 0.5:
-            full.replace(dest)
-        else:
-            cut_local_section(full, dest, start_sec, end_sec)
-            full.unlink(missing_ok=True)
-        return dest
+        try:
+            with yt_dlp.YoutubeDL(base) as ydl:
+                info = ydl.extract_info(url, download=False)
+        except Exception as exc:
+            _raise_if_yt_signin(exc)
+            raise
+        if info is None:
+            raise RuntimeError("yt-dlp no devolvió metadatos")
+        duration = float(info.get("duration") or 0.0)
+        formats = info.get("requested_formats") or [info]
+        total_bytes = float(
+            sum(f.get("filesize") or f.get("filesize_approx") or 0 for f in formats)
+        )
+        section = end_sec - start_sec
 
-    opts = base | {
-        "outtmpl": str(dest.parent / f"{stem}.%(ext)s"),
-        "download_ranges": download_range_func(None, [(float(start_sec), float(end_sec))]),
-        "force_keyframes_at_cuts": precise_cuts,
-    }
-    expected = total_bytes * section / duration if duration else 0.0
-    stop, thread = _watch_size(dest.parent, stem, expected, progress, label)
-    try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            ydl.process_ie_result(info, download=True)
-    finally:
-        stop.set()
-        thread.join(timeout=2)
+        if use_full_download(section, duration, total_bytes, precise_cuts):
+            full_stem = f"{stem}.full"
+            opts = base | {
+                "outtmpl": str(dest.parent / f"{full_stem}.%(ext)s"),
+                "progress_hooks": [_progress_hook(progress, 0.05, 0.9, label)],
+            }
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    ydl.process_ie_result(info, download=True)
+            except Exception as exc:
+                _raise_if_yt_signin(exc)
+                raise
+            full = _find_output(dest.parent, full_stem)
+            progress(0.92, "Recortando el tramo")
+            if start_sec <= 0.5 and end_sec >= duration - 0.5:
+                full.replace(dest)
+            else:
+                cut_local_section(full, dest, start_sec, end_sec)
+                full.unlink(missing_ok=True)
+            return dest
+
+        opts = base | {
+            "outtmpl": str(dest.parent / f"{stem}.%(ext)s"),
+            "download_ranges": download_range_func(None, [(float(start_sec), float(end_sec))]),
+            "force_keyframes_at_cuts": precise_cuts,
+        }
+        expected = total_bytes * section / duration if duration else 0.0
+        stop, thread = _watch_size(dest.parent, stem, expected, progress, label)
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.process_ie_result(info, download=True)
+        except Exception as exc:
+            _raise_if_yt_signin(exc)
+            raise
+        finally:
+            stop.set()
+            thread.join(timeout=2)
     out = _find_output(dest.parent, stem)
     if out != dest:
         out.replace(dest)

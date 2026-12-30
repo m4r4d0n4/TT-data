@@ -135,3 +135,20 @@ def test_youtube_cookies_api_endpoints_never_expose_secret(tmp_path, monkeypatch
         cleared = client.delete("/api/settings/youtube-cookies")
         assert cleared.status_code == 200
         assert cleared.json() == {"configured": False, "source": None}
+
+
+def test_signin_error_translation_and_isolated_cookie_copy(tmp_path) -> None:
+    with pytest.raises(RuntimeError, match="YouTube pide iniciar sesión"):
+        ingest._raise_if_yt_signin(
+            RuntimeError("ERROR: [youtube] xyz: Sign in to confirm you're not a bot.")
+        )
+    # Unrelated errors are left untouched.
+    ingest._raise_if_yt_signin(RuntimeError("network timeout"))
+
+    saved = ingest.save_cookies_file(tmp_path, SAMPLE_COOKIES)
+    with ingest._cookie_copy(saved) as copy_path:
+        assert copy_path is not None and copy_path != saved
+        assert (copy_path.stat().st_mode & 0o777) == 0o600
+        copy_path.write_text("mutated-by-ytdlp", encoding="utf-8")
+    assert not copy_path.exists()
+    assert saved.read_text(encoding="utf-8") == SAMPLE_COOKIES
