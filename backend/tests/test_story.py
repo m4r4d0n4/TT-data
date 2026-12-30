@@ -273,7 +273,7 @@ def test_prepare_parallel_matches_sequential_bit_for_bit(tmp_path, monkeypatch):
         writer.write(np.zeros((h, w, 3), dtype=np.uint8))
     writer.release()
 
-    # Build 2 simple rallies with bounces and trail points projected by ``cam``.
+    # Build 2 simple rallies with poses, bounces, audio peaks and trail points projected by cam.
     rallies = [
         dict(start=1.0, serve=1.1, end=1.8, hits=2),
         dict(start=5.0, serve=5.1, end=5.8, hits=2),
@@ -281,6 +281,17 @@ def test_prepare_parallel_matches_sequential_bit_for_bit(tmp_path, monkeypatch):
     bounces = []
     trail = []
     strokes_list = []
+    poses = []
+    near_joints = [None] * 17
+    sample_pose = {
+        5: [0.46, 0.65],
+        6: [0.54, 0.65],
+        11: [0.47, 0.80],
+        12: [0.53, 0.80],
+        10: [0.56, 0.70],
+    }
+    for idx, pt in sample_pose.items():
+        near_joints[idx] = pt
     for r_idx, r in enumerate(rallies):
         t0 = r["start"]
         bounces.append(dict(time=t0 + 0.15, x=76.0, y=220.0, zone=dict(half="near")))
@@ -289,6 +300,8 @@ def test_prepare_parallel_matches_sequential_bit_for_bit(tmp_path, monkeypatch):
         strokes_list.append(
             dict(rally=r_idx, time=t0 + 0.65, side="far", mine=False, kind="forehand")
         )
+        for k in range(8):
+            poses.append(dict(time=round(t0 + k * 0.1, 3), people=[near_joints]))
         for k in range(15):
             t = t0 + 0.05 + k * 0.04
             y = 260.0 - k * 15.0
@@ -297,15 +310,22 @@ def test_prepare_parallel_matches_sequential_bit_for_bit(tmp_path, monkeypatch):
             pt = [float(px / w), float(py / h)]
             trail.append(dict(time=round(t, 3), track=[pt, pt, pt]))
 
+    # Real sound.Ear instance with clear peaks at the bounces so worker pickling of ear is tested.
+    audio_t = np.arange(0.0, 7.0, 0.002)
+    strength = np.zeros_like(audio_t)
+    for bt in (1.15, 1.45, 5.15, 5.45):
+        strength[np.abs(audio_t - bt) < 0.006] = 6.0
+    real_ear = sound.Ear(audio_t, strength, [1.15, 1.45, 5.15, 5.45])
+    assert real_ear.useful
     monkeypatch.setattr(story, "camera_of", lambda *a, **kw: cam)
-    monkeypatch.setattr(story.sound, "listen", lambda *a, **kw: None)
+    monkeypatch.setattr(story.sound, "listen", lambda *a, **kw: real_ear)
 
     outputs = []
     for workers in (1, 2):
         folder = tmp_path / f"w{workers}"
         folder.mkdir()
         (folder / "analysis.json").write_text(
-            json.dumps(dict(bounces=bounces, trail=trail, poses=[], rallies=rallies)),
+            json.dumps(dict(bounces=bounces, trail=trail, poses=poses, rallies=rallies)),
             encoding="utf-8",
         )
         (folder / "strokes.json").write_text(

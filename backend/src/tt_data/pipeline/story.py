@@ -18,7 +18,6 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import asdict, replace
 from pathlib import Path
 from threading import Lock
-from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -301,11 +300,11 @@ def _default_workers() -> int:
     return min(4, max(1, (os.cpu_count() or 2) // 2))
 
 
-def _init_worker(camera_desc, scale, size_xy, ear_data) -> None:
+def _init_worker(camera_desc, scale, size_xy, ear) -> None:
     global _WORKER_CTX
+    cv2.setNumThreads(1)
     camera = camera_from(camera_desc)
     size = np.asarray(size_xy, dtype=float)
-    ear = SimpleNamespace(peaks=ear_data[0], loud=ear_data[1]) if ear_data else None
     _WORKER_CTX = (camera, scale, size, ear)
 
 
@@ -374,7 +373,6 @@ def prepare(job, progress=lambda share: None, workers=None):
             told[idx] = packed
             progress(done / total)
     else:
-        ear_data = (ear.peaks, ear.loud) if ear is not None else None
         mp_ctx = multiprocessing.get_context("spawn")
         # Submit longest rallies first (LPT) so slow points never sit at the tail of the pool.
         ordered = sorted(tasks, key=lambda t: t[1]["end"] - t[1]["start"], reverse=True)
@@ -386,7 +384,7 @@ def prepare(job, progress=lambda share: None, workers=None):
                 max_workers=min(n_workers, total),
                 mp_context=mp_ctx,
                 initializer=_init_worker,
-                initargs=(camera_desc, scale, size.tolist(), ear_data),
+                initargs=(camera_desc, scale, size.tolist(), ear),
             )
             futures = [pool.submit(_tell_rally, task) for task in ordered]
             try:

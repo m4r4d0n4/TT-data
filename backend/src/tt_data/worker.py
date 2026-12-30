@@ -83,12 +83,12 @@ def run(command, check, urgent, progress, every=1.0, message="Preparando el 3D")
                     if urgent():
                         raise Postponed from None
         finally:
+            if os.name == "posix":
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+            elif process.poll() is None:
+                process.kill()
             if process.poll() is None:
-                if os.name == "posix":
-                    with suppress(ProcessLookupError):
-                        os.killpg(process.pid, signal.SIGKILL)
-                else:
-                    process.kill()
                 process.wait()
             listener.join(5)
             process.stdout.close()
