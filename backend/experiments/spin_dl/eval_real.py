@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import time
 from pathlib import Path
 
@@ -23,6 +24,25 @@ import torch
 
 from experiments.spin_dl.model import build_model
 from experiments.spin_dl.sim import extract_real_strokes, load_dataset
+
+RAD_PER_RPS = 2.0 * math.pi
+
+
+def _hybrid_init(nn_out: dict[str, np.ndarray], i: int) -> np.ndarray:
+    """Pack BiGRU/TCN bounce predictions into solver's 8-element vector (cm, cm/s, rad/s)."""
+    return np.array(
+        [
+            float(nn_out["bounce_off"][i, 0]),
+            float(nn_out["bounce_off"][i, 1]),
+            float(nn_out["vel_in"][i, 0]),
+            float(nn_out["vel_in"][i, 1]),
+            float(nn_out["vel_in"][i, 2]),
+            float(nn_out["spin_mean"][i, 0]) * RAD_PER_RPS,
+            float(nn_out["spin_mean"][i, 1]) * RAD_PER_RPS,
+            float(nn_out["spin_mean"][i, 2]) * RAD_PER_RPS,
+        ],
+        dtype=np.float64,
+    )
 
 
 def _load_neural(ckpt_path: Path, device: torch.device) -> tuple[torch.nn.Module, str]:
@@ -119,12 +139,7 @@ def eval_sim(data_dir: Path, ckpt_path: Path, limit: int = 300) -> None:
         phys_times.append((time.perf_counter() - tp0) * 1000.0)
         phys_spins.append(rp.spin_rps)
 
-        init_state = dict(
-            bounce_xy=(float(nn_out["bounce_off"][i, 0]), float(nn_out["bounce_off"][i, 1])),
-            dt_bounce=float(nn_out["bounce_off"][i, 2]),
-            vel_in=tuple(float(v) for v in nn_out["vel_in"][i]),
-            spin_rps=tuple(float(v) for v in nn_out["spin_mean"][i]),
-        )
+        init_state = _hybrid_init(nn_out, i)
         th0 = time.perf_counter()
         rh = solver.solve_hybrid(stroke, init_state=init_state)
         hyb_times.append((time.perf_counter() - th0) * 1000.0)
@@ -205,12 +220,7 @@ def eval_real(data_dir: Path, ckpt_path: Path) -> None:
         phys_preds.append(("top" if rp.spin_rps[0] > 0 else "back") if z_p >= 1.5 else None)
         phys_confs.append(float(z_p))
 
-        init_state = dict(
-            bounce_xy=(float(nn_out["bounce_off"][i, 0]), float(nn_out["bounce_off"][i, 1])),
-            dt_bounce=float(nn_out["bounce_off"][i, 2]),
-            vel_in=tuple(float(v) for v in nn_out["vel_in"][i]),
-            spin_rps=tuple(float(v) for v in nn_out["spin_mean"][i]),
-        )
+        init_state = _hybrid_init(nn_out, i)
         rh = solver.solve_hybrid(stroke, init_state=init_state)
         z_h = abs(rh.spin_rps[0]) / max(rh.spin_std_rps[0], 1.0)
         hyb_preds.append(("top" if rh.spin_rps[0] > 0 else "back") if z_h >= 1.5 else None)
