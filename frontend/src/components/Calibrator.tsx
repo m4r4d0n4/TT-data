@@ -71,6 +71,7 @@ export function Calibrator({ match, frameTime, onSaved }: Props) {
   const [playerBox, setPlayerBox] = useState<BBox | null>(saved?.player_reference_bbox ?? null);
   const [boardLeft, setBoardLeft] = useState<TableSide>(saved?.scoreboard_left_side ?? "far");
   const [playerSide, setPlayerSide] = useState<TableSide>(saved?.player_initial_side ?? "near");
+  const [detectedSide, setDetectedSide] = useState<TableSide | null>(null);
   const [hand, setHand] = useState<Handedness>(saved?.player_handedness ?? match.handedness);
   const [previews, setPreviews] = useState<Record<string, string | null>>({});
   const previewsRef = useRef<Record<string, string | null>>({});
@@ -87,11 +88,15 @@ export function Calibrator({ match, frameTime, onSaved }: Props) {
     if (search !== "looking") return;
     let current = true;
     const points = (list: [number, number][]) => list.map(([x, y]) => ({ x, y }));
-    api.findTable(match.id).then(({ found }) => {
+    api.findTable(match.id).then(({ found, player_side }) => {
       if (!current) return;
       if (found) {
         setTable(points(found.corners));
         setNet(points(found.posts));
+      }
+      if (player_side === "near" || player_side === "far") {
+        setPlayerSide(player_side);
+        setDetectedSide(player_side);
       }
       setSearch(found ? "found" : "manual");
     }, () => { if (current) setSearch("manual"); });
@@ -183,6 +188,12 @@ export function Calibrator({ match, frameTime, onSaved }: Props) {
   };
 
   const tableLabels = ["lejana izq.", "lejana der.", "cercana der.", "cercana izq."];
+  const playerEnd =
+    table.length === 4
+      ? playerSide === "far"
+        ? { x: (table[0].x + table[1].x) / 2, y: (table[0].y + table[1].y) / 2 }
+        : { x: (table[2].x + table[3].x) / 2, y: (table[2].y + table[3].y) / 2 }
+      : null;
 
   return (
     <section className="card calibrator">
@@ -309,6 +320,20 @@ export function Calibrator({ match, frameTime, onSaved }: Props) {
             </div>
           )),
         )}
+        {playerEnd && (
+          <button
+            type="button"
+            className="side-badge"
+            style={{ left: `${playerEnd.x * 100}%`, top: `${playerEnd.y * 100}%` }}
+            title="Pulsa para cambiar tu lado inicial"
+            onClick={(e) => {
+              e.stopPropagation();
+              setPlayerSide(playerSide === "near" ? "far" : "near");
+            }}
+          >
+            Tú (inicio)
+          </button>
+        )}
         {(mode === "player" || playerBox) && (
           <BoxOverlay
             boxes={playerBox ? [{ bbox: playerBox, kind: "selected", label: "jugador" }] : []}
@@ -324,6 +349,9 @@ export function Calibrator({ match, frameTime, onSaved }: Props) {
             <option value="near">cerca de la cámara</option>
             <option value="far">al fondo</option>
           </select>
+          {detectedSide && detectedSide === playerSide && (
+            <>{" "}<span className="muted small">(detectado)</span></>
+          )}
         </label>
         <label>
           Eres{" "}
