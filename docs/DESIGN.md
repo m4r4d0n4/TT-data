@@ -40,7 +40,7 @@ TT-data/
 │   └── DESIGN.md
 ├── backend/
 │   ├── pyproject.toml
-│   ├── scripts/                 # Instaladores opcionales de pesos (table, wasb, bodies, rackets)
+│   ├── scripts/                 # Instaladores opcionales de pesos (table, wasb, bodies, rackets, spin)
 │   ├── workers/                 # Procesos aislados de ajuste 3D (bodies.py, rackets.py, contact.py)
 │   ├── experiments/spin_dl/     # Laboratorio sim-to-real y fusión pose 2D (aislado de producción)
 │   ├── src/tt_data/

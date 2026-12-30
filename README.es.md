@@ -102,8 +102,9 @@ La aplicación funciona de base sin descargar nada extra, pero estos modelos opc
 | Tracker neuronal de bola | [Uplifting Table Tennis](https://github.com/KieDani/UpliftingTableTennis) (WASB) | 1,2 GB* | `docker compose exec tt-data python scripts/install_wasb.py` *(imagen GPU)* | GPL-3.0 |
 | Cuerpos en 3D | [Multi-HMR 2](https://github.com/naver/multi-hmr2) (NAVER) | ~8 GB | `docker compose exec tt-data python scripts/install_bodies.py` | **Solo uso no comercial** |
 | Ajuste de pala en 3D | [RacketVision](https://github.com/OrcustD/RacketVision) | ~520 MB | `docker compose exec tt-data python scripts/install_rackets.py` | MIT |
+| Efecto 3D (BiGRU + pose 2D) | TT-data `spin-v3` (GitHub Release) | ~0,9 MB | `docker compose exec tt-data python scripts/install_spin.py` | AGPL-3.0 |
 
-*\* `install_table.py` e `install_wasb.py` comparten el mismo archivo comprimido de 1,2 GB: puedes descargarlo una vez en `./data/` y pasar `/data/weights.zip` como argumento a ambos scripts. Sin Docker, ejecuta `uv run --extra gpu python scripts/install_table.py` (o `uv run python scripts/install_bodies.py`) dentro de `backend/`.*
+*\* `install_table.py` e `install_wasb.py` comparten el mismo archivo comprimido de 1,2 GB: puedes descargarlo una vez en `./data/` y pasar `/data/weights.zip` como argumento a ambos scripts. Sin Docker, ejecuta `uv run --extra gpu python scripts/install_table.py` (o `uv run python scripts/install_bodies.py` / `scripts/install_spin.py`) dentro de `backend/`. Incluso sin ejecutar `install_spin.py`, la física 3D de rebote ya estima el efecto de serie; instalar `spin-v3` aumenta mucho la cobertura (sobre todo en saques) y el modelo de pose 2D funciona también en CPU.*
 
 ---
 
