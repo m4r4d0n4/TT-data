@@ -610,15 +610,21 @@ def summarize(rallies: list[dict], shots: list[dict] | None) -> dict:
                 "rally",
                 len(ks),
                 len(good),
-                0.76,
+                0.75,
                 good,
                 min_n=8,
             )
 
     focus = _dedup_and_pick(focus_cands, max_items)
+    focus_ids = {f["id"] for f in focus}
+    compatible_strengths = [
+        c
+        for c in strength_cands
+        if c["id"] not in focus_ids and f"{c['area']}_overall" not in focus_ids
+    ]
     strength = (
-        max(strength_cands, key=lambda c: (c["excess"], c["won"], c["n"]))
-        if strength_cands
+        max(compatible_strengths, key=lambda c: (c["excess"], c["won"], c["n"]))
+        if compatible_strengths
         else None
     )
     status = "ok" if focus else "balanced"

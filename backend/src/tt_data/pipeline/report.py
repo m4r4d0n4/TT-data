@@ -2,6 +2,7 @@
 
 from collections import Counter
 
+from . import insights
 from .calibration import TABLE_LENGTH_CM, TABLE_WIDTH_CM
 from .scoreboard import finished
 from .scoring import set_numbers, steps
@@ -321,8 +322,6 @@ def build(data, strokes, points, told=None, spins=None):
         left=points["left"],
         confirmed=points["confirmed"],
     )
-    from . import insights
-
     return built | insights.summarize(rallies, built["shots"])
 
 

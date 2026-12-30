@@ -138,52 +138,83 @@ def test_opening_breakdown_and_focus_ranking_with_dedup():
 
 
 def test_spin_insights_skipped_when_coverage_below_threshold():
-    rallies = []
-    shots = []
-    # 12 rival serves where 8 are direct return errors, but spin is known on only 6/12 (50% < 70%).
-    for i in range(12):
-        missed = i < 8
-        rallies.append(_rally(winner="rival" if missed else "me", serving=False, strokes=2))
-        shots.append(
-            _shot(i, False, "serve", land=[75.0, 110.0], spin="back" if i < 6 else None)
-        )
-        shots.append(
-            _shot(
-                i,
-                True,
-                "backhand",
-                land=None if missed else [75.0, 80.0],
-                ends="net" if missed else "in",
+    def run_with(labeled_back: int, labeled_top: int):
+        rallies, shots = [], []
+        # 10 backspin serves (7 direct errors) + 14 topspin serves (0 errors):
+        # overall direct-error rate is 7/24 (small excess) while backspin is 7/10 (huge excess).
+        for i in range(10):
+            missed = i < 7
+            rallies.append(_rally(winner="rival" if missed else "me", serving=False, strokes=2))
+            shots.append(
+                _shot(
+                    i,
+                    False,
+                    "serve",
+                    land=[75.0, 50.0 if i % 2 == 0 else 110.0],
+                    spin="back" if i < labeled_back else None,
+                )
             )
-        )
-    # Pad to >=30 points with balanced rallies so full rules apply.
-    for k in range(20):
-        i = 12 + k
-        rallies.append(_rally(winner="me" if k % 2 == 0 else "rival", serving=True, strokes=4))
-    out = insights.summarize(rallies, shots)
-    assert out["opening"]["receive"]["spin_coverage"] == 0.5
-    assert all(f["id"] not in ("receive_err_vs_back", "receive_err_vs_top") for f in out["focus"])
+            shots.append(
+                _shot(
+                    i,
+                    True,
+                    "backhand",
+                    land=None if missed else [75.0, 80.0],
+                    ends="net" if missed else "in",
+                )
+            )
+        for k in range(14):
+            i = 10 + k
+            rallies.append(_rally(winner="me", serving=False, strokes=2))
+            shots.append(
+                _shot(
+                    i,
+                    False,
+                    "serve",
+                    land=[75.0, 50.0 if k % 2 == 0 else 110.0],
+                    spin="top" if k < labeled_top else None,
+                )
+            )
+            shots.append(_shot(i, True, "forehand", land=[75.0, 80.0], ends="in"))
+        # Pad with 10 balanced serves by me so total >= 30.
+        for k in range(10):
+            rallies.append(_rally(winner="me" if k % 2 == 0 else "rival", serving=True, strokes=4))
+        return insights.summarize(rallies, shots)
+
+    # Control: 20/24 = 83% coverage (>= 70%) -> receive_err_vs_back MUST surface.
+    high_cov = run_with(labeled_back=10, labeled_top=10)
+    assert high_cov["opening"]["receive"]["spin_coverage"] >= 0.70
+    assert any(f["id"] == "receive_err_vs_back" for f in high_cov["focus"])
+
+    # Below threshold: 10/24 = 42% coverage (< 70%) -> receive_err_vs_back MUST be hidden.
+    low_cov = run_with(labeled_back=10, labeled_top=0)
+    assert low_cov["opening"]["receive"]["spin_coverage"] < 0.70
+    assert all(
+        f["id"] not in ("receive_err_vs_back", "receive_err_vs_top") for f in low_cov["focus"]
+    )
 
 
 def test_guessed_bounces_excluded_from_fine_zone_focus():
-    rallies = []
-    shots = []
-    # 10 missed balls in the same 3x3 zone, ALL marked guess=True -> must NOT trigger ball_zone.
-    for i in range(16):
-        missed = i < 10
-        rallies.append(_rally(winner="rival" if missed else "me", serving=False, strokes=4))
-        shots.append(_shot(i, False, "forehand", land=[20.0, 120.0], guess=True))
-        shots.append(
-            _shot(
-                i,
-                True,
-                "backhand",
-                land=None if missed else [75.0, 80.0],
-                ends="out" if missed else "in",
-            )
-        )
-    out = insights.summarize(rallies, shots)
-    assert all(f["id"] != "ball_zone" for f in out["focus"])
+    def run_with(guess: bool):
+        rallies, shots = [], []
+        # 10 rival winners to the exact same 3x3 corner (no user shot -> no stroke_* distraction)
+        # plus 24 clean rally returns spread across other zones.
+        for i in range(10):
+            rallies.append(_rally(winner="rival", serving=False, strokes=3))
+            shots.append(_shot(i, False, "forehand", land=[20.0, 120.0], guess=guess, last=True))
+        for k in range(24):
+            i = 10 + k
+            rallies.append(_rally(winner="me" if k % 2 == 0 else "rival", serving=True, strokes=4))
+            shots.append(_shot(i, False, "forehand", land=[130.0, 30.0], guess=False))
+            shots.append(_shot(i, True, "forehand", land=[75.0, 80.0], ends="in"))
+        return insights.summarize(rallies, shots)
+
+    # Control: seen bounces (guess=False) -> ball_zone MUST surface.
+    seen = run_with(guess=False)
+    assert any(f["id"] == "ball_zone" for f in seen["focus"])
+    # Guessed bounces (guess=True) -> ball_zone MUST be excluded.
+    guessed = run_with(guess=True)
+    assert all(f["id"] != "ball_zone" for f in guessed["focus"])
 
 
 def test_balanced_match_produces_no_forced_focus_and_small_sample_caps_to_one():
@@ -194,9 +225,8 @@ def test_balanced_match_produces_no_forced_focus_and_small_sample_caps_to_one():
     assert out["focus_status"] == "balanced"
     assert out["focus"] == []
 
-    # 20 points (< 30) with two clear leaks -> capped to at most 1 priority with confidence='hint'.
+    # 20 points (< 30) with multiple clear leaks -> capped strictly to 1 priority with hint.
     small = [_rally(winner="rival", serving=(i < 10), phase="long") for i in range(20)]
     out_small = insights.summarize(small, None)
-    assert len(out_small["focus"]) <= 1
-    if out_small["focus"]:
-        assert out_small["focus"][0]["confidence"] == "hint"
+    assert len(out_small["focus"]) == 1
+    assert out_small["focus"][0]["confidence"] == "hint"

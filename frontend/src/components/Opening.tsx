@@ -6,7 +6,7 @@ const FEW = 8;
 const SPIN_MIN_COVERAGE = 0.7;
 
 function ralliesFrom(report: MatchReport, ids: number[]): ReportRally[] {
-  return ids.map(i => report.rallies[i]).filter(Boolean);
+  return [...ids].sort((a, b) => a - b).map(i => report.rallies[i]).filter(Boolean);
 }
 
 function BucketRow({
