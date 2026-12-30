@@ -463,3 +463,52 @@ def test_ball_trends_includes_points_only_match_and_skips_empty_match(setup, mon
         assert stats["points_won"] == 1 and stats["points_total"] == 1
         assert stats["return_won"] == 1 and stats["return_total"] == 1
         assert stats["games"] == []
+
+
+def test_active_windows_merges_and_pads_ball_activity():
+    windows = analysis.active_windows(
+        [dict(time=10.0), dict(time=14.0), dict(time=30.0)],
+        [dict(time=1.0)],
+        pad=3.0,
+    )
+    assert windows == [(7.0, 17.0), (27.0, 33.0)]
+    # Falls back to trail when no bounces were detected.
+    assert analysis.active_windows([], [dict(time=1.0)], pad=3.0) == [(0.0, 4.0)]
+    assert analysis.active_windows([], []) == []
+
+
+def test_scan_poses_batches_and_samples_densely_inside_active_windows(tmp_path, monkeypatch):
+    import cv2
+    import numpy as np
+
+    video = tmp_path / "clip.mp4"
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), 20, (64, 48))
+    for _ in range(100):  # 5.0 seconds
+        writer.write(np.zeros((48, 64, 3), dtype=np.uint8))
+    writer.release()
+
+    batch_sizes = []
+    monkeypatch.setattr(analysis.pose, "BATCH", 4)
+    monkeypatch.setattr(analysis.pose, "choose", lambda: ("fake.pt", 640))
+
+    def fake_batch(images, weights, right, network):
+        batch_sizes.append(len(images))
+        return [[] for _ in images]
+
+    monkeypatch.setattr(analysis.pose, "estimate_batch", fake_batch)
+    skeletons, warnings = analysis.scan_poses(
+        video,
+        tmp_path,
+        True,
+        5.0,
+        lambda _: None,
+        windows=[(2.0, 3.0)],
+    )
+    assert not warnings
+    assert max(batch_sizes) == 4
+    times = [s["time"] for s in skeletons]
+    # Sparse outside [2.0, 3.0] (~1s steps), dense inside [2.0, 3.0] (~0.09s steps).
+    inside = [t for t in times if 2.0 <= t <= 3.05]
+    outside = [t for t in times if t < 1.95 or t > 3.1]
+    assert len(inside) >= 9
+    assert len(outside) <= 5

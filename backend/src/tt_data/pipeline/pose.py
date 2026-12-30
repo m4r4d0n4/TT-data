@@ -10,17 +10,22 @@ _lock = Lock()
 
 # The quick network for a single picture, and the best one for a whole match, with the width
 # at which each looks at the image.
-QUICK, BEST = ("yolo11n-pose.pt", 960), ("yolo26x-pose.pt", 1280)
+QUICK, BEST = ("yolo11n-pose.pt", 960), ("yolo26x-pose.pt", 960)
+BATCH = 16
+
+
+def _use_half() -> bool:
+    try:
+        import torch
+
+        return bool(torch.cuda.is_available())
+    except ImportError:
+        return False
 
 
 def choose():
     """The best network, unless there is no GPU: it would take hours."""
-    try:
-        import torch
-
-        return BEST if torch.cuda.is_available() else QUICK
-    except ImportError:
-        return QUICK
+    return BEST if _use_half() else QUICK
 
 
 @lru_cache(maxsize=2)
@@ -53,15 +58,31 @@ def describe(points, width, height, right):
     }
 
 
-def estimate(image, folder, right, network=QUICK):
-    """Everybody in the image. ``folder`` is where the weights are, or will be, kept."""
-    name, width = network
-    with _lock:
-        result = _load(folder / name).predict(image, verbose=False, conf=0.4, imgsz=width)[0]
-        poses = result.keypoints.data.cpu().numpy()
-    h, w = image.shape[:2]
+def _extract_people(result, height: int, width: int, right: bool) -> list[dict]:
+    poses = result.keypoints.data.cpu().numpy()
     return [
-        describe(p, w, h, right)
+        describe(p, width, height, right)
         for p in poses
         if len(p) == 17 and np.count_nonzero(p[5:, 2] >= 0.5) >= 3
     ]
+
+
+def estimate_batch(images, folder, right, network=QUICK):
+    """Run pose estimation on a list of BGR frames in a single GPU batch."""
+    if not images:
+        return []
+    name, width = network
+    half = _use_half()
+    with _lock:
+        results = _load(folder / name).predict(
+            list(images), verbose=False, conf=0.4, imgsz=width, half=half
+        )
+    return [
+        _extract_people(res, img.shape[0], img.shape[1], right)
+        for res, img in zip(results, images, strict=True)
+    ]
+
+
+def estimate(image, folder, right, network=QUICK):
+    """Everybody in the image. ``folder`` is where the weights are, or will be, kept."""
+    return estimate_batch([image], folder, right, network)[0]
