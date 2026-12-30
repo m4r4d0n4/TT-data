@@ -30,7 +30,8 @@ RAD_PER_RPS = 2.0 * math.pi
 
 MAX_SEQ_LEN = 32
 FEATURE_DIM = 10
-Z_THRESH = 1.5
+Z_THRESH = 1.2
+MIN_SPIN_RPS = 5.0
 MAX_REPROJ_PX = 4.0
 
 _SCALE = np.array([10, 10, 0.01, 100, 100, 100, 200, 200, 200, 0.06, 0.04], dtype=float)
@@ -474,11 +475,12 @@ def _predict_inits(
 
 
 def classify(res: SolveResult) -> str | None:
-    """Convert a 3D solve into ``'top'``, ``'back'``, or None if uncertain/poorly fit."""
+    """Convert a 3D solve into ``'top'``, ``'back'``, or None if uncertain/flat/poorly fit."""
     if not np.isfinite(res.reproj_err_px) or res.reproj_err_px > MAX_REPROJ_PX:
         return None
-    z = abs(res.spin_rps[0]) / max(res.spin_std_rps[0], 1.0)
-    if z < Z_THRESH:
+    mag = abs(res.spin_rps[0])
+    z = mag / max(res.spin_std_rps[0], 1.0)
+    if mag < MIN_SPIN_RPS or z < Z_THRESH:
         return None
     return "top" if res.spin_rps[0] > 0 else "back"
 
