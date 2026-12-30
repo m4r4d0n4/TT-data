@@ -260,6 +260,26 @@ class RallyWinner(BaseModel):
     winner: Literal["me", "rival", "none"] | None
 
 
+class ReelClip(BaseModel):
+    """One rally interval to include in an exported MP4 reel."""
+
+    start_sec: float = Field(ge=0.0)
+    end_sec: float = Field(gt=0.0)
+
+    @model_validator(mode="after")
+    def check_bounds(self) -> ReelClip:
+        if self.end_sec <= self.start_sec:
+            raise ValueError("end_sec must be greater than start_sec")
+        return self
+
+
+class ReelRequest(BaseModel):
+    """Request body for POST /api/matches/{match_id}/reel."""
+
+    title: str = Field(default="jugadas", max_length=120)
+    clips: list[ReelClip] = Field(min_length=1, max_length=120)
+
+
 class ScoreboardSide(BaseModel):
     """End of the table whose player has the left number of the scoreboard."""
 
