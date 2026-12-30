@@ -363,7 +363,20 @@ def _train_and_save_pose_ensemble(
         ),
         out_path,
     )
-    print(f"Saved final 5-seed pose ensemble -> {out_path} ({out_path.stat().st_size // 1024} KB)")
+    npz_path = out_path.with_suffix(".npz")
+    arrays: dict[str, np.ndarray] = dict(
+        mean=mean.astype(np.float32),
+        std=std.astype(np.float32),
+        n_members=np.array(len(states), dtype=np.int64),
+    )
+    for idx, sd in enumerate(states):
+        for k, v in sd.items():
+            arrays[f"m{idx}_{k}"] = v.numpy().astype(np.float32)
+    np.savez_compressed(npz_path, **arrays)
+    print(
+        f"Saved final 5-seed pose ensemble -> {out_path} ({out_path.stat().st_size // 1024} KB) "
+        f"and {npz_path} ({npz_path.stat().st_size // 1024} KB)"
+    )
 
 
 if __name__ == "__main__":

@@ -85,7 +85,7 @@ def test_load_or_compute_caches_per_rally_and_survives_bad_cache(tmp_path, monke
 
     calls = []
 
-    def fake_rally(index, stories, winner, side, ball, camera, scale, weights_path=None):
+    def fake_rally(index, stories, winner, side, ball, camera, scale, weights_path=None, **_kw):
         calls.append((index, winner, side))
         kind = "top" if winner == "mine" else "back"
         return [dict(rally=index, time=1.5 + index, mine=side == "near", spin=kind)]
@@ -247,7 +247,7 @@ def test_load_or_compute_mode_invalidation_and_bad_weights_cache(tmp_path, monke
 
     calls = []
 
-    def fake_rally(index, *_):
+    def fake_rally(index, *_, **_kw):
         calls.append(index)
         return [dict(rally=index, time=1.5, mine=True, spin="top")]
 
@@ -272,3 +272,52 @@ def test_load_or_compute_mode_invalidation_and_bad_weights_cache(tmp_path, monke
     monkeypatch.setattr(spin_v2, "_torch_missing", False)
     assert spin_v2._load_bigru(bad) is None
     assert spin_v2._model_entry is not None and spin_v2._model_entry[2] is None
+
+
+def test_spin_pose_numpy_matches_pytorch_and_cascades_only_on_none(tmp_path, monkeypatch):
+    import torch
+
+    from experiments.spin_dl.phase2.train_fusion import _FusionMLP
+    from tt_data.pipeline import spin, spin_pose, spin_v2
+
+    torch.manual_seed(0)
+    net = _FusionMLP(spin_pose.POSE_DIM, hidden=64).eval()
+    mean = np.zeros((1, spin_pose.POSE_DIM), dtype=np.float32)
+    std = np.ones((1, spin_pose.POSE_DIM), dtype=np.float32)
+    npz_path = tmp_path / "pose_spin.npz"
+    arrays = dict(mean=mean, std=std, n_members=np.array(1, dtype=np.int64))
+    for k, v in net.state_dict().items():
+        arrays[f"m0_{k}"] = v.numpy().astype(np.float32)
+    np.savez_compressed(npz_path, **arrays)
+
+    monkeypatch.setattr(spin_pose, "_cache_entry", None)
+    x = np.random.default_rng(1).normal(0.0, 1.0, size=(5, spin_pose.POSE_DIM)).astype(np.float32)
+    with torch.no_grad():
+        pt_probs = torch.softmax(net(torch.from_numpy(x)), dim=-1).numpy()
+    np_probs = spin_pose.predict_proba(x, npz_path)
+    assert np_probs is not None and np.allclose(np_probs, pt_probs, atol=1e-5)
+
+    # Corrupt pose weights are negative-cached cleanly
+    bad = tmp_path / "bad_pose.npz"
+    bad.write_bytes(b"corrupt")
+    monkeypatch.setattr(spin_pose, "_cache_entry", None)
+    assert spin_pose.has_model(bad) is False
+    assert spin_pose._cache_entry is not None and spin_pose._cache_entry[2] is None
+
+    # Mode invalidation when pose_spin.npz appears
+    calls = []
+
+    def fake_rally(i, *_, **_kw):
+        calls.append(i)
+        return [dict(rally=i, time=1.0, mine=True, spin="top")]
+
+    monkeypatch.setattr(spin, "_story_rally", fake_rally)
+    monkeypatch.setattr(spin.story, "camera_from", lambda cam: cam)
+    monkeypatch.setattr(spin_v2, "has_model", lambda _p: False)
+    told = dict(signature="sig-p", camera=dict(f=1), rallies=[[]])
+    data = dict(sides=["near"], trail=[], poses=[])
+    monkeypatch.setattr(spin_pose, "has_model", lambda _p: False)
+    spin.load_or_compute(tmp_path, told, data, [("mine", "score")], 1920, 1080)
+    monkeypatch.setattr(spin_pose, "has_model", lambda _p: True)
+    spin.load_or_compute(tmp_path, told, data, [("mine", "score")], 1920, 1080)
+    assert len(calls) == 2
