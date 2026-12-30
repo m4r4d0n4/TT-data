@@ -246,7 +246,7 @@ def simulate_with_bounce_world(
     pts_pre_rh = pts_pre_all[:-1]
 
     vel_after, omega_after = bounce_rh(vel_b, omega_b, params)
-    # Ball center bounces at z = BALL_RADIUS_CM; keep continuous x, y and enforce z on surface
+    # Keep continuous bounce position so pre/post segments meet smoothly at t_bounce
     pos_after = pos_b.copy()
 
     t_post = np.asarray(times_post, dtype=float)

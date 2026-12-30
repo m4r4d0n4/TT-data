@@ -7,7 +7,8 @@ converted into the EXACT same camera-invariant canonical right-handed frame:
   - Timestamps ``dt = t - t_bounce_est`` in seconds (``< 0`` pre-bounce, ``> 0`` post-bounce).
   - Observations are undistorted 3D unit rays ``(rx, ry, rz)`` plus optical center ``cam_pos``.
 
-This guarantees zero leakage from ``story.json``'s prior-biased ``pushes`` and full
+This avoids feeding ``story.json``'s prior-biased ``pushes`` as input features (they are only
+used as a wide ``spin.FAR`` pixel gate to reject unrelated detections) and ensures full
 invariance across camera positions, focal lengths, and shot directions (near/far, cross-court).
 """
 
@@ -379,7 +380,7 @@ def generate_synthetic_dataset(
       - Mix of rally strokes (75%) and serves (25%).
       - 3D spin ``(w_top, w_roll, w_yaw)`` covering topspin, backspin, neutral, and sidespin combos.
       - Per-sample domain randomization of ``(mu, e, drag, magnus)``, WASB pixel noise (0.8–3.0 px),
-        frame dropout, bounce timing/position jitter, and 4% false-positive outlier rays.
+        frame dropout, bounce timing/position jitter, and 3% false-positive outlier rays.
     """
     rng = np.random.default_rng(seed)
 

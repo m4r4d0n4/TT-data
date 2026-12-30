@@ -93,3 +93,65 @@ def test_blind_labeler_saves_labels_without_leaking_predictions(tmp_path):
         after = client.get("/api/queue").json()
         assert after["labels"]["gt_0000"]["top_back"] == "top"
         assert after["labels"]["gt_0000"]["side"] == "left"
+
+        # Unknown / traversal match IDs must be rejected cleanly
+        assert client.get("/api/video/unknown").status_code == 404
+        assert client.get("/api/video/..%2Fetc%2Fpasswd").status_code == 404
+
+
+def test_eval_real_edge_cases_and_intra_rater(tmp_path, monkeypatch, capsys):
+    import json
+
+    from experiments.spin_dl import eval_real
+
+    # 1. Missing labels_real.json prints guidance without crashing
+    ckpt = tmp_path / "bigru_best.pt"
+    net = model.build_model("bigru")
+    torch.save(dict(arch="bigru", state_dict=net.state_dict()), ckpt)
+    eval_real.eval_real(tmp_path, ckpt)
+    assert "No real labels found" in capsys.readouterr().out
+
+    # 2. Intra-rater consistency on primary + blind retest duplicates
+    n_re, acc = eval_real.intra_rater_agreement(
+        dict(
+            gt_0=dict(stroke_key="k1", top_back="top", is_retest=False),
+            gt_1=dict(stroke_key="k2", top_back="back", is_retest=False),
+            re_0=dict(stroke_key="k1", top_back="top", is_retest=True),
+            re_1=dict(stroke_key="k2", top_back="top", is_retest=True),
+        )
+    )
+    assert n_re == 2 and acc == 0.5
+
+    # 3. eval_real handles < 5 rays cleanly without throwing ValueError
+    labels_dir = tmp_path / "tools" / "spin_dl"
+    labels_dir.mkdir(parents=True, exist_ok=True)
+    (labels_dir / "labels_real.json").write_text(
+        json.dumps(dict(gt_0=dict(stroke_key="m1:r0:s1", top_back="top", is_retest=False))),
+        encoding="utf-8",
+    )
+    short_sample = sim.RealStrokeSample(
+        match_id="m1",
+        match_name="M1",
+        rally=0,
+        stroke_idx=1,
+        is_serve=False,
+        mine=True,
+        t_hit=1.0,
+        t_bounce=1.4,
+        t_next=1.6,
+        cam_pos_c=np.array([200.0, -500.0, 120.0]),
+        rays_c=np.tile(np.array([[0.0, 1.0, 0.0]]), (4, 1)),
+        dt=np.array([-0.2, -0.1, 0.1, 0.2]),
+        is_post=np.array([False, False, True, True]),
+        sigma_rad=1.5 / 1400.0,
+        v1_spin="top",
+        features=np.zeros((sim.MAX_SEQ_LEN, sim.FEATURE_DIM), dtype=np.float32),
+        length=4,
+        hit_world=np.zeros(3),
+        bounce_world=np.zeros(3),
+    )
+    monkeypatch.setattr(eval_real, "extract_real_strokes", lambda *a, **kw: [short_sample])
+    eval_real.eval_real(tmp_path, ckpt)
+    out = capsys.readouterr().out
+    assert "REAL BLIND GROUND TRUTH (n=1" in out
+    assert "Hybrid" in out

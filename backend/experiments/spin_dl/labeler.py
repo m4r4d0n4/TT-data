@@ -121,6 +121,7 @@ def create_labeler_app(data_dir: Path, queue_items: list[dict] | None = None) ->
         _atomic_write(queue_path, queue)
 
     by_id = {item["item_id"]: item for item in queue}
+    valid_match_ids = {item["match_id"] for item in queue}
 
     def read_labels() -> dict[str, dict]:
         if not labels_path.exists():
@@ -162,8 +163,8 @@ def create_labeler_app(data_dir: Path, queue_items: list[dict] | None = None) ->
 
     @app.get("/api/video/{match_id}")
     def get_video(match_id: str) -> FileResponse:
-        if "/" in match_id or "\\" in match_id or ".." in match_id:
-            raise HTTPException(400, "Invalid match id")
+        if match_id not in valid_match_ids:
+            raise HTTPException(404, "Video not found")
         video = data_dir / "matches" / match_id / "match.mp4"
         if not video.is_file():
             raise HTTPException(404, "Video not found")
@@ -337,9 +338,13 @@ async function saveAndNext() {
   if (!curTb || !items[idx]) return;
   const it = items[idx];
   const payload = { item_id: it.item_id, top_back: curTb, side: curSd };
-  await fetch("/api/labels", {
+  const res = await fetch("/api/labels", {
     method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(payload)
   });
+  if (!res.ok) {
+    document.getElementById("prog").textContent = "Error al guardar, reintenta.";
+    return;
+  }
   labels[it.item_id] = { top_back: curTb, side: curSd };
   if (idx + 1 < items.length) {
     loadItem(idx + 1);

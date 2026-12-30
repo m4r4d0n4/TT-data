@@ -121,10 +121,14 @@ def eval_sim(data_dir: Path, ckpt_path: Path, limit: int = 300) -> None:
     nn_out = _predict_neural_batch(model, feats, device)
     nn_ms = 1000.0 * (time.perf_counter() - t0) / len(feats)
 
-    phys_spins, hyb_spins = [], []
+    phys_spins, hyb_spins, nn_spins, gt_kept = [], [], [], []
     phys_times, hyb_times = [], []
+    skipped = 0
     for i in range(len(feats)):
         n_tok = int(ds["lengths"][val_start + i])
+        if n_tok < 5:
+            skipped += 1
+            continue
         f = feats[i, :n_tok]
         stroke = solver.CanonicalStroke(
             cam_pos=f[0, 3:6].astype(np.float64) * 500.0,
@@ -134,35 +138,62 @@ def eval_sim(data_dir: Path, ckpt_path: Path, limit: int = 300) -> None:
             sigma_rad=1.5 / 1400.0,
             is_serve=bool(is_serve[i]),
         )
-        tp0 = time.perf_counter()
-        rp = solver.solve_physics(stroke)
-        phys_times.append((time.perf_counter() - tp0) * 1000.0)
+        try:
+            tp0 = time.perf_counter()
+            rp = solver.solve_physics(stroke)
+            t_p = (time.perf_counter() - tp0) * 1000.0
+            init_state = _hybrid_init(nn_out, i)
+            th0 = time.perf_counter()
+            rh = solver.solve_hybrid(stroke, init_state=init_state)
+            t_h = (time.perf_counter() - th0) * 1000.0
+        except ValueError:
+            skipped += 1
+            continue
+        phys_times.append(t_p)
+        hyb_times.append(t_h)
         phys_spins.append(rp.spin_rps)
-
-        init_state = _hybrid_init(nn_out, i)
-        th0 = time.perf_counter()
-        rh = solver.solve_hybrid(stroke, init_state=init_state)
-        hyb_times.append((time.perf_counter() - th0) * 1000.0)
         hyb_spins.append(rh.spin_rps)
+        nn_spins.append(nn_out["spin_mean"][i])
+        gt_kept.append(gt_spin[i])
 
     phys_arr = np.array(phys_spins)
     hyb_arr = np.array(hyb_spins)
-    nn_arr = nn_out["spin_mean"]
+    nn_arr = np.array(nn_spins)
+    gt_arr = np.array(gt_kept)
 
-    print(f"\n=== HELD-OUT SIM BENCHMARK (n={len(feats)}, arch={arch}) ===")
-    strong = np.abs(gt_spin[:, 0]) > 15.0
+    print(f"\n=== HELD-OUT SIM BENCHMARK (n={len(gt_arr)}, skipped={skipped}, arch={arch}) ===")
+    strong = np.abs(gt_arr[:, 0]) > 15.0
     for name, pred, ms in [
         ("Physics v2 (cold)", phys_arr, float(np.mean(phys_times))),
         (f"Neural ({arch})", nn_arr, nn_ms),
         (f"Hybrid ({arch}+phys)", hyb_arr, nn_ms + float(np.mean(hyb_times))),
     ]:
-        mae = np.mean(np.abs(pred - gt_spin), axis=0)
-        med = np.median(np.abs(pred - gt_spin), axis=0)
-        sign_acc = float(np.mean(np.sign(pred[strong, 0]) == np.sign(gt_spin[strong, 0])))
+        mae = np.mean(np.abs(pred - gt_arr), axis=0)
+        med = np.median(np.abs(pred - gt_arr), axis=0)
+        sign_acc = float(np.mean(np.sign(pred[strong, 0]) == np.sign(gt_arr[strong, 0])))
         print(
             f"  {name:20s} | MAE top/roll/yaw={mae[0]:5.1f}/{mae[1]:5.1f}/{mae[2]:5.1f} rps | "
             f"Med top={med[0]:4.1f} | sign(>15)={100 * sign_acc:5.1f}% | {ms:5.2f} ms/stroke"
         )
+
+
+def intra_rater_agreement(labels: dict[str, dict]) -> tuple[int, float | None]:
+    """Agreement between primary labels and blind ``is_retest`` duplicates on the same stroke."""
+    primary = {
+        v["stroke_key"]: v["top_back"]
+        for v in labels.values()
+        if not v.get("is_retest") and v.get("top_back") != "unclear"
+    }
+    pairs = [
+        (primary[v["stroke_key"]], v["top_back"])
+        for v in labels.values()
+        if v.get("is_retest")
+        and v.get("top_back") != "unclear"
+        and v.get("stroke_key") in primary
+    ]
+    if not pairs:
+        return 0, None
+    return len(pairs), sum(a == b for a, b in pairs) / len(pairs)
 
 
 def eval_real(data_dir: Path, ckpt_path: Path) -> None:
@@ -173,7 +204,10 @@ def eval_real(data_dir: Path, ckpt_path: Path) -> None:
         print(f"No real labels found at {labels_path}. Run `labeler.py` first.")
         return
     labels = json.loads(labels_path.read_text(encoding="utf-8"))
-    # Keep non-retest clear top/back labels (and report intra-rater consistency if retests exist)
+    n_re, re_acc = intra_rater_agreement(labels)
+    if n_re and re_acc is not None:
+        print(f"Intra-rater blind retest consistency: {100 * re_acc:.1f}% (n={n_re})")
+
     samples = extract_real_strokes(data_dir, min_pre=2, min_post=2)
     by_key = {f"{s.match_id}:r{s.rally}:s{s.stroke_idx}": s for s in samples}
 
@@ -207,11 +241,12 @@ def eval_real(data_dir: Path, ckpt_path: Path) -> None:
         nn_preds.append(("top" if p_top >= p_back else "back") if tb_conf >= 0.55 else None)
         nn_confs.append(tb_conf)
 
+        # Keep Hybrid and Physics v2 on one consistent z-score scale (abstain when <5 rays or fail)
         if len(s.dt) < 5:
             phys_preds.append(None)
             phys_confs.append(0.0)
-            hyb_preds.append(nn_preds[-1])
-            hyb_confs.append(nn_confs[-1])
+            hyb_preds.append(None)
+            hyb_confs.append(0.0)
             continue
         stroke = solver.CanonicalStroke(
             cam_pos=s.cam_pos_c,
@@ -237,8 +272,8 @@ def eval_real(data_dir: Path, ckpt_path: Path) -> None:
             hyb_preds.append(("top" if rh.spin_rps[0] > 0 else "back") if z_h >= 1.5 else None)
             hyb_confs.append(float(z_h))
         except ValueError:
-            hyb_preds.append(nn_preds[-1])
-            hyb_confs.append(nn_confs[-1])
+            hyb_preds.append(None)
+            hyb_confs.append(0.0)
 
     print(f"\n=== REAL BLIND GROUND TRUTH (n={len(gt_items)}, arch={arch}) ===")
     for name, preds, confs in [
