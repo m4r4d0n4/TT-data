@@ -149,7 +149,16 @@ def main(argv: list[str] | None = None) -> int:
     else:
         targets = list(BASE_MODELS)
 
-    install_selected(targets, data_dir=data_dir, force=args.force, weights_zip=args.weights_zip)
+    try:
+        install_selected(
+            targets,
+            data_dir=data_dir,
+            force=args.force,
+            weights_zip=args.weights_zip,
+        )
+    except (subprocess.CalledProcessError, OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

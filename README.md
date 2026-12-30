@@ -120,7 +120,7 @@ docker compose exec tt-data python scripts/install_models.py --base
 docker compose exec tt-data python scripts/install_models.py --all
 ```
 
-*(Without Docker, run `uv run --extra gpu python scripts/install_models.py --base` inside `backend/`; on CPU-only setups it skips GPU-only models and still installs `spin-v3`.)*
+*(Without Docker, run `uv run --extra gpu python scripts/install_models.py --base` inside `backend/`. On CPU-only setups — `docker-compose.cpu.yml` or `uv run` without `--extra gpu` — PyTorch-only models are skipped automatically and `spin-v3` still installs.)*
 
 Or install individual models one by one:
 
