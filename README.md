@@ -4,7 +4,18 @@
 
 **Local table tennis match analysis from YouTube or local video — built for club and league players.**
 
-TT-data turns raw tripod or tournament recordings into automatic match stats, full-court bounce and miss maps, clickable rally playlists, and optional 3D replays with players and rackets. Everything runs locally on your own machine (no cloud uploads, no subscriptions).
+TT-data turns raw tripod or tournament recordings into automatic match stats, full-court bounce and miss maps, clickable rally playlists, shareable MP4 highlight reels, and optional 3D replays with players and rackets. Everything runs locally on your own machine (no cloud uploads, no subscriptions).
+
+![Full-court shot map, miss heat map and 3D spin breakdown](docs/images/overview-court.png)
+
+<details>
+<summary>More screenshots: cross-match evolution & interactive 3D replay</summary>
+
+![Cross-match evolution dashboard](docs/images/trends-evolution.png)
+
+![Synchronized video and interactive 3D replay](docs/images/replay-3d.png)
+
+</details>
 
 ---
 
@@ -18,6 +29,7 @@ TT-data turns raw tripod or tournament recordings into automatic match stats, fu
   - **Match takeaways:** Highlights what works (serve, return, long rallies, reliable strokes) and what costs you points, with 1-click video playback of those rallies.
   - **Full-court shot & miss map:** See every ball that lands in, hits the net, or goes wide/long from your perspective, plus which incoming opponent balls you miss most by zone, speed, and 3D spin (including serves, estimated from flight/bounce physics and optional pose kinematics).
   - **Cross-match trends & evolution (beta):** Aggregate your toughest incoming ball types across multiple matches and track match-to-match evolution (serve/return win %, forehand/backhand misses, games, and rally length) directly from the home page.
+  - **One-click MP4 clip reels:** Export any filtered rally list (e.g. *backspin serve misses*, *long rallies lost*, or *all points won*) as a single shareable `.mp4` video.
   - **Stroke breakdown & review:** Forehand, backhand, and serve counts with automatic left-handed opponent detection and quick slow-motion correction.
 - **Optional 3D replays:** Rebuilds rallies in interactive Three.js 3D (video, first-person, opponent, top, and side views) with fitted 3D bodies, rackets, and spin estimation. Includes a **Fast 3D (rallies only)** toggle that skips between-point walks to cut processing time nearly in half.
 - **Bilingual & mobile-friendly:** Built-in English and Spanish UI with inline canvas playback that works cleanly on phones as well as desktop.
@@ -93,7 +105,24 @@ Open **http://127.0.0.1:8000** in your browser. All data is stored in `data/` (o
 
 ## Optional AI Models
 
-The core app runs out of the box, and installing these optional models unlocks automatic table detection, neural ball tracking, and 3D replays. Run the installers inside the running Docker container (or locally from `backend/` with `uv run`):
+The core app runs out of the box, and installing these optional models unlocks automatic table detection, neural ball tracking, improved 3D spin coverage, and 3D replays.
+
+**One-command installer (recommended):**
+
+```bash
+# Check installed vs missing models
+docker compose exec tt-data python scripts/install_models.py --status
+
+# Base pack: table + WASB ball tracker (downloads the 1.2 GB archive once) + spin-v3
+docker compose exec tt-data python scripts/install_models.py --base
+
+# Everything, including 3D bodies (non-commercial) and 3D rackets
+docker compose exec tt-data python scripts/install_models.py --all
+```
+
+*(Without Docker, run `uv run --extra gpu python scripts/install_models.py --base` inside `backend/`. On CPU-only setups — `docker-compose.cpu.yml` or `uv run` without `--extra gpu` — PyTorch-only models are skipped automatically and `spin-v3` still installs.)*
+
+Or install individual models one by one:
 
 | Feature | Model / Project | Disk | Install command (Docker) | Model License |
 |---|---|---:|---|---|
@@ -120,7 +149,7 @@ The core app runs out of the box, and installing these optional models unlocks a
    - Optionally mark the 4 corners of a physical flip scoreboard or TV overlay in **Settings → Table and scoreboard** so point winners and game scores are read automatically.
 4. **Explore your match:**
    - **Overview:** Match score, key takeaways, full-court ball/miss map (tap any zone to watch those rallies), toughest incoming balls, and stroke summary/review.
-   - **Points:** Breakdown by rally length, server, last stroke, and game — tap any number to replay those points back-to-back.
+   - **Points:** Breakdown by rally length, server, last stroke, and game — tap any number to replay those points back-to-back or click **Download video** to export them as a single MP4 clip.
    - **3D:** Interactive 3D replay synchronized with the video (*Video*, *Your eyes*, *Opponent*, *Top*, *Side*), slow motion, and spin summary.
    - **Trends across matches (home page):** Once you have 2+ analysed matches, open **Trends across matches** on the home screen to filter matches and compare both your hardest incoming ball types and your match-to-match evolution.
    - **Desktop keyboard shortcuts** *(when the player is focused or expanded)*: `Space` / `K` play-pause, `←` / `→` ±2 s, `Shift+←` / `Shift+→` or `[` / `]` previous/next rally, `M` mute, `F` expand, `Esc` exit expanded view.

@@ -4,7 +4,18 @@
 
 **Análisis local de partidos de tenis de mesa desde vídeos de YouTube o archivos locales, pensado para jugadores de club y liga.**
 
-TT-data convierte grabaciones con trípode o directos largos de torneo en estadísticas automáticas, mapas de botes y fallos sobre la mesa entera, listas reproducibles de jugadas y repeticiones 3D opcionales con cuerpos y palas. Todo corre en tu propio ordenador (sin subir vídeos a la nube ni suscripciones).
+TT-data convierte grabaciones con trípode o directos largos de torneo en estadísticas automáticas, mapas de botes y fallos sobre la mesa entera, listas reproducibles y exportables en MP4, y repeticiones 3D opcionales con cuerpos y palas. Todo corre en tu propio ordenador (sin subir vídeos a la nube ni suscripciones).
+
+![Mapa de pista entera, mapa de fallos y desglose de efecto 3D](docs/images/overview-court.png)
+
+<details>
+<summary>Más capturas: evolución entre partidos y repetición 3D interactiva</summary>
+
+![Evolución entre partidos](docs/images/trends-evolution.png)
+
+![Vídeo sincronizado y repetición 3D interactiva](docs/images/replay-3d.png)
+
+</details>
 
 ---
 
@@ -18,6 +29,7 @@ TT-data convierte grabaciones con trípode o directos largos de torneo en estad�
   - **Lo clave del partido:** resume qué te funciona (saque, resto, peloteos largos, golpe más seguro) y qué te cuesta puntos, con salto directo a esas jugadas.
   - **Mapa de pista entera:** muestra dónde entran tus bolas y por dónde fallas (red, laterales o largas) siempre desde tu perspectiva, además de qué bolas del rival fallas más por zona, velocidad y efecto 3D (incluyendo saques, estimado por física de vuelo/rebote y cinemática de postura opcional).
   - **Tendencias y evolución entre partidos (beta):** agrupa entre varios partidos qué tipos de bola te cuestan más y sigue tu evolución partido a partido (saque, resto, fallos de derecha/revés, sets y golpes medios por punto) desde la portada.
+  - **Exportación de recopilatorios MP4 en un clic:** descarga cualquier lista filtrada de jugadas (p. ej. *fallos con saque cortado*, *peloteos largos perdidos* o *puntos ganados*) en un único `.mp4` listo para compartir.
   - **Golpes y revisión rápida:** conteo de derecha, revés y saque con detección automática de rivales zurdos y revisión a cámara lenta con opción de deshacer.
 - **Repeticiones en 3D opcionales:** reconstruye las jugadas en Three.js (*Vídeo*, *Tus ojos*, *Rival*, *Arriba*, *Lado*) con cuerpos 3D, pala y efecto estimado. Incluye la casilla **3D rápido: solo jugadas** para omitir los ratos entre puntos y ahorrar casi la mitad de tiempo.
 - **Bilingüe y pensado para móvil:** interfaz en español e inglés con reproducción inline adaptada a móvil y escritorio.
@@ -93,7 +105,24 @@ Abre **http://127.0.0.1:8000** en el navegador. Los datos se guardan en `data/` 
 
 ## Modelos opcionales de IA
 
-La aplicación funciona de base sin descargar nada extra, pero estos modelos opcionales desbloquean la detección automática de la mesa, el tracker neuronal de la bola y la vista 3D. Se instalan una sola vez dentro del contenedor (o en local desde `backend/` con `uv run`):
+La aplicación funciona de base sin descargar nada extra, pero estos modelos opcionales desbloquean la detección automática de la mesa, el tracker neuronal de la bola, mayor cobertura en efecto 3D y la vista 3D.
+
+**Instalador en un solo comando (recomendado):**
+
+```bash
+# Ver qué modelos están instalados
+docker compose exec tt-data python scripts/install_models.py --status
+
+# Pack base: mesa + tracker WASB (descarga una sola vez el zip de 1,2 GB) + spin-v3
+docker compose exec tt-data python scripts/install_models.py --base
+
+# Todo, incluyendo cuerpos 3D (uso no comercial) y ajuste de pala en 3D
+docker compose exec tt-data python scripts/install_models.py --all
+```
+
+*(Sin Docker, ejecuta `uv run --extra gpu python scripts/install_models.py --base` dentro de `backend/`. En entornos solo CPU — `docker-compose.cpu.yml` o `uv run` sin `--extra gpu` — omite automáticamente los modelos que requieren PyTorch e instala `spin-v3` igualmente.)*
+
+O instálalos por separado:
 
 | Función | Modelo / Proyecto | Disco | Comando de instalación (Docker) | Licencia del modelo |
 |---|---|---:|---|---|
@@ -120,7 +149,7 @@ La aplicación funciona de base sin descargar nada extra, pero estos modelos opc
    - En **Ajustes → Mesa y marcador** puedes marcar también las 4 esquinas del marcador físico o en pantalla para leer tanteo y sets automáticamente.
 4. **Analiza tu partido:**
    - **Resumen:** marcador por sets, **Lo clave del partido**, mapa de pista entera (toca cualquier zona para ver esas jugadas), qué bolas fallas más y conteo/revisión de golpes.
-   - **Puntos:** desglose por duración del peloteo, saque, último golpe y set — toca cualquier número para ver esos puntos seguidos.
+   - **Puntos:** desglose por duración del peloteo, saque, último golpe y set — toca cualquier número para ver esos puntos seguidos o pulsa **Descargar vídeo** para exportarlos en un solo MP4.
    - **3D:** repetición sincronizada con el vídeo (*Vídeo*, *Tus ojos*, *Rival*, *Arriba*, *Lado*), cámara lenta y resumen de efecto.
    - **Tendencias entre partidos (portada):** a partir de 2 partidos analizados, despliega **Tendencias entre partidos** en la portada para filtrar partidos y ver tanto las bolas que más fallas como tu evolución.
    - **Atajos de teclado en escritorio** *(con el reproductor enfocado o ampliado)*: `Espacio`/`K` reproducir/pausar, `←`/`→` ±2 s, `Shift+←`/`Shift+→` o `[`/`]` jugada anterior/siguiente, `M` silenciar, `F` ampliar y `Esc` salir de la vista ampliada.
