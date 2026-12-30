@@ -207,6 +207,12 @@ def eval_real(data_dir: Path, ckpt_path: Path) -> None:
         nn_preds.append(("top" if p_top >= p_back else "back") if tb_conf >= 0.55 else None)
         nn_confs.append(tb_conf)
 
+        if len(s.dt) < 5:
+            phys_preds.append(None)
+            phys_confs.append(0.0)
+            hyb_preds.append(nn_preds[-1])
+            hyb_confs.append(nn_confs[-1])
+            continue
         stroke = solver.CanonicalStroke(
             cam_pos=s.cam_pos_c,
             rays=s.rays_c,
@@ -215,16 +221,24 @@ def eval_real(data_dir: Path, ckpt_path: Path) -> None:
             sigma_rad=s.sigma_rad,
             is_serve=s.is_serve,
         )
-        rp = solver.solve_physics(stroke)
-        z_p = abs(rp.spin_rps[0]) / max(rp.spin_std_rps[0], 1.0)
-        phys_preds.append(("top" if rp.spin_rps[0] > 0 else "back") if z_p >= 1.5 else None)
-        phys_confs.append(float(z_p))
+        try:
+            rp = solver.solve_physics(stroke, free_table_params=True)
+            z_p = abs(rp.spin_rps[0]) / max(rp.spin_std_rps[0], 1.0)
+            phys_preds.append(("top" if rp.spin_rps[0] > 0 else "back") if z_p >= 1.5 else None)
+            phys_confs.append(float(z_p))
+        except ValueError:
+            phys_preds.append(None)
+            phys_confs.append(0.0)
 
         init_state = _hybrid_init(nn_out, i)
-        rh = solver.solve_hybrid(stroke, init_state=init_state)
-        z_h = abs(rh.spin_rps[0]) / max(rh.spin_std_rps[0], 1.0)
-        hyb_preds.append(("top" if rh.spin_rps[0] > 0 else "back") if z_h >= 1.5 else None)
-        hyb_confs.append(float(z_h))
+        try:
+            rh = solver.solve_hybrid(stroke, init_state=init_state, free_table_params=True)
+            z_h = abs(rh.spin_rps[0]) / max(rh.spin_std_rps[0], 1.0)
+            hyb_preds.append(("top" if rh.spin_rps[0] > 0 else "back") if z_h >= 1.5 else None)
+            hyb_confs.append(float(z_h))
+        except ValueError:
+            hyb_preds.append(nn_preds[-1])
+            hyb_confs.append(nn_confs[-1])
 
     print(f"\n=== REAL BLIND GROUND TRUTH (n={len(gt_items)}, arch={arch}) ===")
     for name, preds, confs in [
