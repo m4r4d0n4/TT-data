@@ -457,6 +457,7 @@ body:has(.live.wide) { overflow: hidden; }
 .legend i { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:6px; }
 .report .ask { background:var(--panel-2); border-radius:12px; padding:4px 16px 8px; margin:10px 0; }
 .report .ask button { background:#fff; }
+.reel-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-top:8px; }
 .heat { display:block; width:100%; max-width:420px; margin:10px auto; }
 .heat text { fill:var(--muted); font-size:13px; }
 .heat .count { font-size:20px; font-variant-numeric:tabular-nums; }

@@ -60,6 +60,38 @@ async function postImage(path: string, body: unknown): Promise<string> {
   return URL.createObjectURL(await res.blob());
 }
 
+async function downloadBlob(path: string, body: unknown, fallbackName: string): Promise<void> {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const data = await res.json();
+      detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+    } catch {
+      /* ignore */
+    }
+    throw new ApiError(res.status, String(detail));
+  }
+  const cd = res.headers.get("Content-Disposition") || "";
+  const match = cd.match(/filename="([^"]+)"/i);
+  const filename = match ? match[1] : fallbackName;
+  const url = URL.createObjectURL(await res.blob());
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
 export interface ScoreEvent {
   time: number;
   left: number;
@@ -264,6 +296,8 @@ export const api = {
   renameMatch: (id: string, name: string) => request<MatchSegment>("PATCH", `/api/matches/${id}`, { name }),
   deleteMatch: (id: string) => request<void>("DELETE", `/api/matches/${id}`),
   matchVideoUrl: (id: string) => `/api/matches/${id}/video`,
+  downloadReel: (id: string, title: string, clips: { start_sec: number; end_sec: number }[]) =>
+    downloadBlob(`/api/matches/${id}/reel`, { title, clips }, "jugadas.mp4"),
   matchFrameUrl: (id: string, t: number, w?: number) =>
     `/api/matches/${id}/frame?t=${t.toFixed(2)}${w ? `&w=${w}` : ""}`,
   findTable: (id: string) =>

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
+import tempfile
 import threading
 import uuid
 from contextlib import asynccontextmanager, suppress
@@ -14,6 +16,7 @@ from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
 from tt_data.config import Settings
 from tt_data.jobs import JobManager, ProgressCallback
@@ -34,6 +37,7 @@ from tt_data.models import (
     Point2D,
     RallyWinner,
     RecomputeSegmentsRequest,
+    ReelRequest,
     RenameMatchRequest,
     ScanResult,
     ScanSample,
@@ -78,6 +82,7 @@ def create_app(
     builds = JobManager(max_workers=1)
     build_jobs: dict[str, tuple[str, str]] = {}
     untold_matches: set[str] = set()  # their numbers go before the 3D of any other
+    reel_sem = threading.Semaphore(2)
     body_model = settings.data_dir / "tools" / "bodies"  # see scripts/install_bodies.py
     table_model = settings.data_dir / "weights" / "utt-table.pt2"  # see scripts/install_table.py
     table_lock = threading.Lock()
@@ -90,6 +95,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):  # noqa: ANN202
+        shutil.rmtree(settings.data_dir / "tmp_reels", ignore_errors=True)
         _recover_interrupted(store)
         # Finish pending analyses so every prepared match can be watched straight away.
         for match in store.list_matches():
@@ -610,6 +616,42 @@ def create_app(
     @app.get("/api/matches/{match_id}/video")
     def match_video(match_id: str) -> FileResponse:
         return FileResponse(ready_match_video(match_id), media_type="video/mp4")
+
+    @app.post("/api/matches/{match_id}/reel")
+    def export_reel(match_id: str, req: ReelRequest) -> FileResponse:
+        """Cut and concatenate selected rallies into a shareable MP4 highlight reel."""
+        from tt_data.pipeline import reel
+
+        video = ready_match_video(match_id)
+        if not reel_sem.acquire(timeout=1.0):
+            raise HTTPException(
+                429, "Ya se están preparando otros vídeos. Espera unos segundos."
+            )
+        reel_root = settings.data_dir / "tmp_reels"
+        reel_root.mkdir(parents=True, exist_ok=True)
+        tmp_dir = Path(tempfile.mkdtemp(prefix="tt-reel-", dir=reel_root))
+        out_path = tmp_dir / "reel.mp4"
+        try:
+            reel.build_reel(
+                video,
+                [(c.start_sec, c.end_sec) for c in req.clips],
+                out_path,
+            )
+        except ValueError as exc:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            logger.warning("Reel export failed for match %s", match_id, exc_info=True)
+            raise HTTPException(500, "No se pudo generar el vídeo") from exc
+        finally:
+            reel_sem.release()
+        return FileResponse(
+            out_path,
+            media_type="video/mp4",
+            filename=reel.safe_filename(req.title),
+            background=BackgroundTask(shutil.rmtree, tmp_dir, True),
+        )
 
     @app.get("/api/matches/{match_id}/frame")
     def match_frame(
