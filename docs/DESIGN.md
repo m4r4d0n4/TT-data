@@ -37,10 +37,11 @@ TT-data/
 ├── LICENSE
 ├── README.md / README.es.md
 ├── docs/
-│   └── DESIGN.md
+│   ├── DESIGN.md
+│   └── images/                  # Capturas anonimizadas/censuradas para los README
 ├── backend/
 │   ├── pyproject.toml
-│   ├── scripts/                 # Instaladores opcionales de pesos (table, wasb, bodies, rackets, spin)
+│   ├── scripts/                 # Instaladores opcionales (install_models.py, table, wasb, bodies, rackets, spin)
 │   ├── workers/                 # Procesos aislados de ajuste 3D (bodies.py, rackets.py, contact.py)
 │   ├── experiments/spin_dl/     # Laboratorio sim-to-real y fusión pose 2D (aislado de producción)
 │   ├── src/tt_data/
@@ -62,7 +63,7 @@ TT-data/
 │   │       ├── pose.py / gesture.py / strokes.py / cut.py
 │   │       ├── analysis.py      # Orquestación y persistencia incremental por partido
 │   │       ├── space.py / flight.py / sound.py / chain.py / story.py
-│   │       ├── shots.py / report.py / spin.py / spin_v2.py / spin_pose.py / scenes.py / inline.py
+│   │       ├── shots.py / report.py / spin.py / spin_v2.py / spin_pose.py / scenes.py / inline.py / reel.py
 │   └── tests/
 ├── frontend/
 │   ├── package.json             # React 18 + Vite 5 + TypeScript + Three.js
