@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type RefObject } from "react";
 import { ApiError, api, strokeNames, type MatchReport, type ReportRally, type Winner } from "../api/client";
+import { t as translate } from "../i18n";
 import { useClip } from "../hooks/useClip";
 import { fmtTime } from "../util/time";
 import { BallMap, Misses } from "./Shots";
@@ -132,7 +133,7 @@ export function Report({id, video, detail}: { id: string; video: RefObject<HTMLM
     setExporting(true);
     setError("");
     try {
-      await api.downloadReel(id, clips.title, segments);
+      await api.downloadReel(id, translate(clips.title), segments);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "No se pudo descargar el vídeo.");
     } finally {

@@ -121,3 +121,10 @@ def test_export_reel_endpoint_streams_mp4_and_validates_input(tmp_path):
             ).status_code
             == 400
         )
+        assert (
+            client.post(
+                "/api/matches/missing/reel",
+                json={"title": "x", "clips": [{"start_sec": 0.0, "end_sec": 1.0}]},
+            ).status_code
+            == 404
+        )

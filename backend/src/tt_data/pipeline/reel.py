@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import subprocess
 import tempfile
+import time
 import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
@@ -91,12 +92,16 @@ def build_reel(
     segments = normalize_clips(clips, duration)
     exe = ffmpeg_exe()
     dest.parent.mkdir(parents=True, exist_ok=True)
+    total_sec = sum(e - s for s, e in segments)
+    deadline = time.monotonic() + max(timeout_sec, 60.0 + total_sec * 1.5)
 
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp_str:
         tmp = Path(tmp_str)
         part_paths: list[Path] = []
-        per_clip_timeout = max(30.0, timeout_sec / max(1, len(segments)))
         for idx, (start, end) in enumerate(segments):
+            remaining = deadline - time.monotonic()
+            if remaining <= 1.0:
+                raise RuntimeError("ffmpeg timed out while building reel")
             part = tmp / f"seg_{idx:03d}.mp4"
             cmd = [
                 exe,
@@ -143,7 +148,7 @@ def build_reel(
                 "+faststart",
                 str(part),
             ]
-            _run_ffmpeg(cmd, timeout_sec=per_clip_timeout)
+            _run_ffmpeg(cmd, timeout_sec=remaining)
             part_paths.append(part)
 
         if len(part_paths) == 1:
@@ -156,6 +161,9 @@ def build_reel(
             encoding="utf-8",
         )
         concat_tmp = tmp / "reel.mp4"
+        remaining = deadline - time.monotonic()
+        if remaining <= 1.0:
+            raise RuntimeError("ffmpeg timed out while concatenating reel")
         _run_ffmpeg(
             [
                 exe,
@@ -175,7 +183,7 @@ def build_reel(
                 "+faststart",
                 str(concat_tmp),
             ],
-            timeout_sec=60.0,
+            timeout_sec=min(60.0, remaining),
         )
         concat_tmp.replace(dest)
     return dest

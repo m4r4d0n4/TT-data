@@ -95,6 +95,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):  # noqa: ANN202
+        shutil.rmtree(settings.data_dir / "tmp_reels", ignore_errors=True)
         _recover_interrupted(store)
         # Finish pending analyses so every prepared match can be watched straight away.
         for match in store.list_matches():
@@ -626,7 +627,9 @@ def create_app(
             raise HTTPException(
                 429, "Ya se están preparando otros vídeos. Espera unos segundos."
             )
-        tmp_dir = Path(tempfile.mkdtemp(prefix="tt-reel-"))
+        reel_root = settings.data_dir / "tmp_reels"
+        reel_root.mkdir(parents=True, exist_ok=True)
+        tmp_dir = Path(tempfile.mkdtemp(prefix="tt-reel-", dir=reel_root))
         out_path = tmp_dir / "reel.mp4"
         try:
             reel.build_reel(
