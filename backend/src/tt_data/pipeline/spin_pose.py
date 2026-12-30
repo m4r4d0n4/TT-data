@@ -208,19 +208,33 @@ def _load_model(weights_path: Path) -> _PoseEnsemble | None:
             members = []
             for k in range(n_members):
                 p = f"m{k}_"
+                w0 = np.asarray(z[f"{p}net.0.weight"], dtype=np.float32)
+                b0 = np.asarray(z[f"{p}net.0.bias"], dtype=np.float32)
+                ln0_w = np.asarray(z[f"{p}net.1.weight"], dtype=np.float32)
+                ln0_b = np.asarray(z[f"{p}net.1.bias"], dtype=np.float32)
+                w1 = np.asarray(z[f"{p}net.4.weight"], dtype=np.float32)
+                b1 = np.asarray(z[f"{p}net.4.bias"], dtype=np.float32)
+                ln1_w = np.asarray(z[f"{p}net.5.weight"], dtype=np.float32)
+                ln1_b = np.asarray(z[f"{p}net.5.bias"], dtype=np.float32)
+                w2 = np.asarray(z[f"{p}net.8.weight"], dtype=np.float32)
+                b2 = np.asarray(z[f"{p}net.8.bias"], dtype=np.float32)
+                if (
+                    w0.ndim != 2
+                    or w0.shape[1] != POSE_DIM
+                    or w1.ndim != 2
+                    or w1.shape[1] != w0.shape[0]
+                    or w2.shape != (3, w1.shape[0])
+                    or b0.shape != (w0.shape[0],)
+                    or ln0_w.shape != (w0.shape[0],)
+                    or ln0_b.shape != (w0.shape[0],)
+                    or b1.shape != (w1.shape[0],)
+                    or ln1_w.shape != (w1.shape[0],)
+                    or ln1_b.shape != (w1.shape[0],)
+                    or b2.shape != (3,)
+                ):
+                    raise ValueError("Mismatched pose ensemble weight shapes")
                 members.append(
-                    _MemberWeights(
-                        w0=np.asarray(z[f"{p}net.0.weight"], dtype=np.float32),
-                        b0=np.asarray(z[f"{p}net.0.bias"], dtype=np.float32),
-                        ln0_w=np.asarray(z[f"{p}net.1.weight"], dtype=np.float32),
-                        ln0_b=np.asarray(z[f"{p}net.1.bias"], dtype=np.float32),
-                        w1=np.asarray(z[f"{p}net.4.weight"], dtype=np.float32),
-                        b1=np.asarray(z[f"{p}net.4.bias"], dtype=np.float32),
-                        ln1_w=np.asarray(z[f"{p}net.5.weight"], dtype=np.float32),
-                        ln1_b=np.asarray(z[f"{p}net.5.bias"], dtype=np.float32),
-                        w2=np.asarray(z[f"{p}net.8.weight"], dtype=np.float32),
-                        b2=np.asarray(z[f"{p}net.8.bias"], dtype=np.float32),
-                    )
+                    _MemberWeights(w0, b0, ln0_w, ln0_b, w1, b1, ln1_w, ln1_b, w2, b2)
                 )
             if members:
                 ens = _PoseEnsemble(mean=mean, std=std, members=tuple(members))

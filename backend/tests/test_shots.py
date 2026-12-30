@@ -274,9 +274,8 @@ def test_load_or_compute_mode_invalidation_and_bad_weights_cache(tmp_path, monke
     assert spin_v2._model_entry is not None and spin_v2._model_entry[2] is None
 
 
-def test_spin_pose_numpy_matches_pytorch_and_cascades_only_on_none(tmp_path, monkeypatch):
-    import torch
-
+def test_spin_pose_numpy_matches_pytorch_and_handles_bad_weights(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
     from experiments.spin_dl.phase2.train_fusion import _FusionMLP
     from tt_data.pipeline import spin, spin_pose, spin_v2
 
@@ -297,7 +296,7 @@ def test_spin_pose_numpy_matches_pytorch_and_cascades_only_on_none(tmp_path, mon
     np_probs = spin_pose.predict_proba(x, npz_path)
     assert np_probs is not None and np.allclose(np_probs, pt_probs, atol=1e-5)
 
-    # Corrupt pose weights are negative-cached cleanly
+    # Corrupt or mismatched-shape pose weights are negative-cached cleanly
     bad = tmp_path / "bad_pose.npz"
     bad.write_bytes(b"corrupt")
     monkeypatch.setattr(spin_pose, "_cache_entry", None)
@@ -321,3 +320,79 @@ def test_spin_pose_numpy_matches_pytorch_and_cascades_only_on_none(tmp_path, mon
     monkeypatch.setattr(spin_pose, "has_model", lambda _p: True)
     spin.load_or_compute(tmp_path, told, data, [("mine", "score")], 1920, 1080)
     assert len(calls) == 2
+
+
+def test_story_rally_pose_cascade_only_fills_none_and_matches_training_features(
+    tmp_path, monkeypatch
+):
+    from experiments.spin_dl.phase2 import features as exp_features
+    from tests.test_spin_dl_phase2 import _make_pose_track
+    from tt_data.pipeline import scenes, space, spin, spin_pose, spin_v2
+
+    # 1. Exact feature parity between production spin_pose and training features.py (left & right)
+    for is_right in (True, False):
+        track = _make_pose_track(-0.30, is_right=is_right)
+        prod_vec = spin_pose.extract_pose_kinematics(track, 1.0, 1920, 1080)
+        exp_vec, _ = exp_features.extract_pose_kinematics(track, 1.0, 1920, 1080)
+        assert prod_vec is not None and np.allclose(prod_vec, exp_vec, atol=1e-6)
+    assert spin_pose.extract_pose_kinematics([], 1.0, 1920, 1080) is None
+
+    # 2. _story_rally invokes Pose cascade ONLY on the stroke that remained None after v2/v1
+    corners = np.array([[0.32, 0.42], [0.62, 0.40], [0.80, 0.68], [0.22, 0.72]], dtype=float)
+    camera = space.locate(corners, [], 1920, 1080)
+
+    def node(event, kind, side, t, at):
+        return dict(event=event, kind=kind, side=side, time=t, at=at, guessed=False, stand=None)
+
+    nodes = [
+        node("serve", "hit", "near", 1.00, [70.0, 260.0, 20.0]),
+        node("own", "bounce", "near", 1.15, [70.0, 210.0, 0.0]),
+        node("bounce", "bounce", "far", 1.55, [80.0, 60.0, 0.0]),
+        node("hit", "hit", "far", 1.80, [80.0, -10.0, 20.0]),
+        node("bounce", "bounce", "near", 2.20, [60.0, 200.0, 0.0]),
+    ]
+    tale = dict(
+        nodes=nodes, pushes=[[0, 0, 0]] * 4, checks=["seen"] * 4, cost=1.0, errors=[], seen=[]
+    )
+    # Only the serve has >=5 rays (v2 returns "back"); hit 1 has 0 rays -> must be rescued by Pose!
+    sights = []
+    for t_seg, p_a, p_b, k in [
+        ((1.20, 1.50), nodes[1]["at"], nodes[2]["at"], 4),
+        ((1.58, 1.76), nodes[2]["at"], nodes[3]["at"], 3),
+    ]:
+        for frac, t in zip(np.linspace(0.1, 0.9, k), np.linspace(*t_seg, k), strict=True):
+            px = camera.project((1 - frac) * np.array(p_a) + frac * np.array(p_b))[0]
+            sights.append([t, px[0], px[1]])
+    ball = np.array(sights)
+
+    pose_calls = []
+    monkeypatch.setattr(spin_v2, "estimate_many", lambda items, weights_path=None: ["back"])
+    monkeypatch.setattr(
+        spin, "_clean_segment", lambda b, c, p, ts, pu, s, e, sc: b[(b[:, 0] > s) & (b[:, 0] < e)]
+    )
+    monkeypatch.setattr(
+        scenes, "follow", lambda *a: [(t + 0.80, kp) for t, kp in _make_pose_track(-0.30, True)]
+    )
+    monkeypatch.setattr(
+        spin_pose,
+        "estimate_many",
+        lambda feats, w: pose_calls.append(len(feats)) or ["top"] * len(feats),
+    )
+
+    dummy_poses = [dict(time=float(t), people=[]) for t in np.linspace(0.5, 2.5, 20)]
+    out = spin._story_rally(
+        0,
+        {"far": tale},
+        "mine",
+        "near",
+        ball,
+        camera,
+        1.0,
+        poses=dummy_poses,
+        pose_times=[p["time"] for p in dummy_poses],
+        size_xy=np.array([1920.0, 1080.0]),
+        pose_weights=tmp_path / "dummy.npz",
+    )
+    # Serve stays "back" from v2 (not overwritten); hit 1 gets "top" from Pose (called once)
+    assert [e["spin"] for e in out] == ["back", "top"]
+    assert pose_calls == [1]
