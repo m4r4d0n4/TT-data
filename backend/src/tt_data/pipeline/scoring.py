@@ -6,6 +6,11 @@ from .scoreboard import finished
 BREAK = 40
 
 
+def _swapped(base, score):
+    """Mid-game change of ends in a deciding game: at 5-x, the board mirrors to x-5."""
+    return max(base) == 5 and min(base) < 5 and score == (base[1], base[0])
+
+
 def steps(scores):
     """Trustworthy score changes as (since, time, left points, right points, score).
 
@@ -31,6 +36,9 @@ def steps(scores):
             trusted, since = score, time
         elif score == trusted:
             doubt = None
+        elif _swapped(trusted, score):
+            # Players changed ends at 5 in a deciding game; wait for the next point to confirm.
+            doubt = (score, time)
         elif s["kind"] != "review" and doubt and gained(doubt[0]) and sum(gained(doubt[0])) == 1:
             # The doubtful reading was right after all: carry on from there.
             found.append((doubt[1], time, *gained(doubt[0]), score))
