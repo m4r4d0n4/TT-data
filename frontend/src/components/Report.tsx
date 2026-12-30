@@ -6,6 +6,7 @@ import { fmtTime } from "../util/time";
 import { BallMap, Misses } from "./Shots";
 import { Highlights } from "./Highlights";
 import { Opening } from "./Opening";
+import { ExportMatch } from "./ExportMatch";
 
 const phases = [["start","Saque y resto"],["early","3.º y 4.º golpe"],["long","5 golpes o más"]] as const;
 const FEW = 10;
@@ -204,6 +205,7 @@ export function Report({id, video, detail}: { id: string; video: RefObject<HTMLM
     </div>}
     {!detail && <Highlights report={report} play={open}/>}
     {!detail && <Opening report={report} detail={false} play={open}/>}
+    {!detail && <ExportMatch id={id} report={report}/>}
     {!!unknown.length && <>
       <p>{known.length ? <>Se sabe quién gana <strong>{known.length}</strong> de {played.length} jugadas.</> :
         <>En este partido no se lee el marcador. Di quién gana cada jugada y saldrán los números.</>}</p>

@@ -277,6 +277,13 @@ export interface Scenes {
   state: "none" | "missing" | "working" | "failed" | "done";
 }
 
+export interface ExportMatchStatus {
+  job: JobStatus | null;
+  ready: boolean;
+  filename: string | null;
+  size_bytes: number | null;
+}
+
 export interface YouTubeCookiesStatus {
   configured: boolean;
   source: "env" | "file" | null;
@@ -361,6 +368,13 @@ export const api = {
   matchVideoUrl: (id: string) => `/api/matches/${id}/video`,
   downloadReel: (id: string, title: string, clips: { start_sec: number; end_sec: number }[]) =>
     downloadBlob(`/api/matches/${id}/reel`, { title, clips }, "jugadas.mp4"),
+  startExportMatch: (
+    id: string,
+    body: { player_name: string; rival_name: string; show_score: boolean },
+  ) => request<JobStatus>("POST", `/api/matches/${id}/export`, body),
+  exportMatchStatus: (id: string) =>
+    request<ExportMatchStatus>("GET", `/api/matches/${id}/export/status`),
+  exportMatchUrl: (id: string) => `/api/matches/${id}/export`,
   matchFrameUrl: (id: string, t: number, w?: number) =>
     `/api/matches/${id}/frame?t=${t.toFixed(2)}${w ? `&w=${w}` : ""}`,
   findTable: (id: string) =>
