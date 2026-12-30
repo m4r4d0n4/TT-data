@@ -104,14 +104,10 @@ def of_rally(index, stories, strokes, side, winner, spins=()):
         ]
         stroke = min(near, key=lambda s: abs(s["time"] - nodes[i]["time"]), default=None)
         kind = "serve" if nodes[i]["event"] == "serve" else stroke and stroke["kind"]
-        spin_hit = (
-            min(
-                (s for s in spins if abs(s["time"] - nodes[i]["time"]) < SAME_SPIN),
-                key=lambda s: abs(s["time"] - nodes[i]["time"]),
-                default=None,
-            )
-            if nodes[i]["event"] == "hit"
-            else None
+        spin_hit = min(
+            (s for s in spins if abs(s["time"] - nodes[i]["time"]) < SAME_SPIN),
+            key=lambda s: abs(s["time"] - nodes[i]["time"]),
+            default=None,
         )
         if landed is not None:
             ends = "in"
@@ -190,6 +186,7 @@ def faced(shots):
             dict(
                 rally=ball["rally"],
                 time=ball["time"],
+                kind=ball.get("kind"),
                 land=ball["land"],
                 speed=ball.get("speed"),
                 spin=ball.get("spin"),

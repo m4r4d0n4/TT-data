@@ -111,7 +111,7 @@ export interface Shot {
   spin?: Spin | null;
 }
 export interface FacedBall {
-  rally: number; time: number; land: [number, number];
+  rally: number; time: number; kind?: Shot["kind"]; land: [number, number];
   speed: number | null; spin: Spin | null; how: "back" | "net" | "out" | "none";
 }
 export interface BallTrends {

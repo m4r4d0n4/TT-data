@@ -96,6 +96,7 @@ export function BallTrendsCard({ matchCount }: { matchCount: number }) {
             {summary.bySpin.length > 0 && <>
               <h4>Por efecto del rival</h4>
               {summary.bySpin.map(b => <TrendRow key={b.key} name={b.label} part={b.missed.length} all={b.all.length}/>)}
+              {summary.byServeSpin.map(b => <TrendRow key={b.key} name={b.label} part={b.missed.length} all={b.all.length}/>)}
             </>}
             {summary.byPace.length > 0 && <>
               <h4>Por velocidad del rival</h4>
@@ -106,7 +107,7 @@ export function BallTrendsCard({ matchCount }: { matchCount: number }) {
               {summary.combos.map(b => <TrendRow key={b.key} name={b.label} part={b.missed.length} all={b.all.length}/>)}
             </>}
             <p className="muted small">
-              Beta: efecto estimado por la curva de vuelo (sin saques ni efecto lateral).
+              Beta: efecto estimado por física 3D de vuelo y rebote (incluye saques).
             </p>
           </>
         )}

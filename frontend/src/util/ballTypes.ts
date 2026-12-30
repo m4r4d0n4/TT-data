@@ -2,6 +2,7 @@ import type { Spin } from "../api/client";
 import { DEPTH, WIDTH, type Spot } from "../components/Court";
 
 export interface ReceivedBall {
+  kind?: "serve" | "forehand" | "backhand" | null;
   land: Spot;
   speed: number | null;
   spin?: Spin | null;
@@ -19,6 +20,7 @@ export interface BallBucket<T extends ReceivedBall> {
 export interface BallTypeSummary<T extends ReceivedBall> {
   medianSpeed: number | null;
   bySpin: BallBucket<T>[];
+  byServeSpin: BallBucket<T>[];
   byPace: BallBucket<T>[];
   combos: BallBucket<T>[];
 }
@@ -39,7 +41,7 @@ function median(values: number[]): number | null {
   return sorted[Math.floor(sorted.length / 2)];
 }
 
-/** Group received opponent balls by spin, speed and (spin + pace + zone) combinations. */
+/** Group received opponent balls by spin, serve spin, speed and (spin + pace + zone) combos. */
 export function analyzeBallTypes<T extends ReceivedBall>(
   items: T[],
   minComboSamples = 3,
@@ -58,6 +60,13 @@ export function analyzeBallTypes<T extends ReceivedBall>(
   const bySpin: BallBucket<T>[] = ([["top", "Liftadas"], ["back", "Cortadas"]] as const)
     .map(([sp, label]) => bucket(`spin-${sp}`, label, items.filter(b => b.spin === sp)))
     .filter(b => b.all.length > 0);
+
+  const serves = items.filter(b => b.kind === "serve");
+  const byServeSpin: BallBucket<T>[] = (
+    [["back", "Saques cortados"], ["top", "Saques liftados"]] as const
+  )
+    .map(([sp, label]) => bucket(`serve-${sp}`, label, serves.filter(b => b.spin === sp)))
+    .filter(b => b.all.length >= 3);
 
   const byPace: BallBucket<T>[] = med === null ? [] : [
     bucket("pace-fast", `Rápidas (≥ ${med} km/h)`, items.filter(b => b.speed != null && b.speed >= med)),
@@ -90,5 +99,5 @@ export function analyzeBallTypes<T extends ReceivedBall>(
     )
     .slice(0, 5);
 
-  return { medianSpeed: med, bySpin, byPace, combos };
+  return { medianSpeed: med, bySpin, byServeSpin, byPace, combos };
 }

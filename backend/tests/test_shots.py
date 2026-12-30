@@ -85,7 +85,7 @@ def test_load_or_compute_caches_per_rally_and_survives_bad_cache(tmp_path, monke
 
     calls = []
 
-    def fake_rally(index, stories, winner, side, ball, camera, scale):
+    def fake_rally(index, stories, winner, side, ball, camera, scale, weights_path=None):
         calls.append((index, winner, side))
         kind = "top" if winner == "mine" else "back"
         return [dict(rally=index, time=1.5 + index, mine=side == "near", spin=kind)]
@@ -129,29 +129,146 @@ def test_load_or_compute_caches_per_rally_and_survives_bad_cache(tmp_path, monke
     assert len(calls) == 2
 
 
-def test_of_rally_attaches_spin_within_window_and_leaves_serve_none():
-    from tt_data.pipeline import spin
-
+def test_of_rally_attaches_spin_within_window_including_serves():
     def node(event, kind, side, t, at):
         return dict(event=event, kind=kind, side=side, time=t, at=at, guessed=False, stand=None)
 
     nodes = [
         node("serve", "hit", "near", 1.0, [70.0, 260.0, 15.0]),
-        node("bounce", "bounce", "near", 1.15, [70.0, 210.0, 0.0]),
+        node("own", "bounce", "near", 1.15, [70.0, 210.0, 0.0]),
         node("bounce", "bounce", "far", 1.45, [80.0, 60.0, 0.0]),
         node("hit", "hit", "far", 1.70, [80.0, -10.0, 15.0]),
         node("bounce", "bounce", "near", 2.10, [60.0, 200.0, 0.0]),
     ]
-    assert spin._is_rally_hit(nodes[0]) is False
-    assert spin._is_rally_hit(nodes[3]) is True
     tale = dict(
         nodes=nodes, pushes=[[0, 0, 0]] * 4, checks=["seen"] * 4, cost=1.0, errors=[], seen=[]
     )
     spins = [
-        dict(rally=0, time=1.0, mine=True, spin="top"),
-        dict(rally=0, time=1.73, mine=False, spin="back"),
+        dict(rally=0, time=1.02, mine=True, spin="back"),
+        dict(rally=0, time=1.73, mine=False, spin="top"),
     ]
     found, _ = shots.of_rally(0, {"near": tale}, [], "near", "rival", spins=spins)
     assert len(found) == 2
-    assert found[0]["kind"] == "serve" and found[0]["spin"] is None
-    assert found[1]["mine"] is False and found[1]["spin"] == "back"
+    assert found[0]["kind"] == "serve" and found[0]["spin"] == "back"
+    assert found[1]["mine"] is False and found[1]["spin"] == "top"
+
+
+def test_spin_v2_recovers_topspin_and_backspin_without_weights():
+    from tt_data.pipeline import spin_v2
+
+    params = spin_v2.PhysicsParams()
+    cam_pos = np.array([260.0, -520.0, 130.0])
+    dt = np.array([-0.36, -0.30, -0.24, -0.18, -0.12, -0.06, 0.05, 0.11, 0.17, 0.23])
+    is_post = dt > 0
+    vel_in = np.array([10.0, 480.0, -240.0])
+    strokes_in = []
+    for w_top_rps in (40.0, -35.0):
+        pos = np.broadcast_to(np.array([0.0, 0.0, spin_v2.BALL_RADIUS_CM]), (len(dt), 3)).copy()
+        w_in = spin_v2._spin_to_rh(np.array([w_top_rps * spin_v2.RAD_PER_RPS, 0.0, 0.0]), vel_in)
+        vo, wo = spin_v2._bounce_rh(vel_in, w_in, params)
+        vel = np.where(is_post[:, None], vo, vel_in)
+        omega = np.where(is_post[:, None], wo, w_in)
+        h = dt / 12
+        for _ in range(12):
+            pos, vel, omega = spin_v2._rk4_step(pos, vel, omega, h, params)
+        d = pos - cam_pos
+        rays = d / np.linalg.norm(d, axis=-1, keepdims=True)
+        strokes_in.append(
+            spin_v2.CanonicalStroke(cam_pos, rays, dt, is_post, sigma_rad=1.5 / 1400.0)
+        )
+    assert spin_v2.estimate_many(strokes_in, weights_path=None) == ["top", "back"]
+
+
+def test_story_rally_branches_serve_abstention_and_v1_fallback(monkeypatch):
+    from tt_data.pipeline import space, spin, spin_v2
+
+    corners = np.array([[0.32, 0.42], [0.62, 0.40], [0.80, 0.68], [0.22, 0.72]], dtype=float)
+    camera = space.locate(corners, [], 1920, 1080)
+
+    def node(event, kind, side, t, at):
+        return dict(event=event, kind=kind, side=side, time=t, at=at, guessed=False, stand=None)
+
+    # Serve (pre+post -> v2), rally hit 1 (pre+post -> v2 abstains -> stays None!),
+    # rally hit 2 (pre only -> v1 fallback!)
+    nodes = [
+        node("serve", "hit", "near", 1.00, [70.0, 260.0, 20.0]),
+        node("own", "bounce", "near", 1.15, [70.0, 210.0, 0.0]),
+        node("bounce", "bounce", "far", 1.55, [80.0, 60.0, 0.0]),
+        node("hit", "hit", "far", 1.80, [80.0, -10.0, 20.0]),
+        node("bounce", "bounce", "near", 2.20, [60.0, 200.0, 0.0]),
+        node("hit", "hit", "near", 2.45, [60.0, 260.0, 20.0]),
+        node("bounce", "bounce", "far", 2.85, [75.0, 50.0, 0.0]),
+    ]
+    tale = dict(
+        nodes=nodes, pushes=[[0, 0, 0]] * 6, checks=["seen"] * 6, cost=1.0, errors=[], seen=[]
+    )
+    # Build synthetic clean detections: pre+post for serve & hit 1; pre-only for hit 2
+    sights = []
+    for t_seg, p_a, p_b, k in [
+        ((1.20, 1.50), nodes[1]["at"], nodes[2]["at"], 4),  # serve b1->b2
+        ((1.58, 1.76), nodes[2]["at"], nodes[3]["at"], 3),  # serve post
+        ((1.85, 2.15), nodes[3]["at"], nodes[4]["at"], 4),  # hit 1 pre
+        ((2.23, 2.41), nodes[4]["at"], nodes[5]["at"], 3),  # hit 1 post
+        ((2.50, 2.80), nodes[5]["at"], nodes[6]["at"], 5),  # hit 2 pre only
+    ]:
+        for frac, t in zip(np.linspace(0.1, 0.9, k), np.linspace(*t_seg, k), strict=True):
+            pt = (1 - frac) * np.array(p_a) + frac * np.array(p_b)
+            px = camera.project(pt)[0]
+            sights.append([t, px[0], px[1]])
+    ball = np.array(sights)
+
+    seen_v2 = []
+
+    def fake_estimate_many(items, weights_path=None):
+        seen_v2.extend(items)
+        # Serve -> "back", hit 1 -> None (abstain: must NOT trigger v1 fallback!)
+        return ["back", None]
+
+    v1_calls = []
+
+    def fake_measure(*args):
+        v1_calls.append(args)
+        return 0.4, 0.1  # clear topspin
+
+    monkeypatch.setattr(spin_v2, "estimate_many", fake_estimate_many)
+    monkeypatch.setattr(spin, "measure", fake_measure)
+    monkeypatch.setattr(
+        spin, "_clean_segment", lambda b, c, p, ts, pu, s, e, sc: b[(b[:, 0] > s) & (b[:, 0] < e)]
+    )
+
+    out = spin._story_rally(0, {"far": tale}, "mine", "near", ball, camera, 1.0)
+    assert [e["spin"] for e in out] == ["back", None, "top"]
+    assert len(seen_v2) == 2 and seen_v2[0].is_serve is True and seen_v2[1].is_serve is False
+    assert len(v1_calls) == 1
+
+
+def test_load_or_compute_mode_invalidation_and_bad_weights_cache(tmp_path, monkeypatch):
+    from tt_data.pipeline import spin, spin_v2
+
+    calls = []
+
+    def fake_rally(index, *_):
+        calls.append(index)
+        return [dict(rally=index, time=1.5, mine=True, spin="top")]
+
+    monkeypatch.setattr(spin, "_story_rally", fake_rally)
+    monkeypatch.setattr(spin.story, "camera_from", lambda cam: cam)
+    told = dict(signature="sig-1", camera=dict(f=1), rallies=[[]])
+    data = dict(sides=["near"], trail=[])
+
+    # Physics mode first -> writes mode="physics"
+    monkeypatch.setattr(spin_v2, "has_model", lambda _p: False)
+    spin.load_or_compute(tmp_path, told, data, [("mine", "score")], 1920, 1080)
+    assert len(calls) == 1
+    # Switching to hybrid mode must invalidate the physics cache
+    monkeypatch.setattr(spin_v2, "has_model", lambda _p: True)
+    spin.load_or_compute(tmp_path, told, data, [("mine", "score")], 1920, 1080)
+    assert len(calls) == 2
+
+    # Corrupt checkpoint is cached as None under its stamp (doesn't re-read repeatedly)
+    bad = tmp_path / "bad.pt"
+    bad.write_bytes(b"not a torch file")
+    monkeypatch.setattr(spin_v2, "_model_entry", None)
+    monkeypatch.setattr(spin_v2, "_torch_missing", False)
+    assert spin_v2._load_bigru(bad) is None
+    assert spin_v2._model_entry is not None and spin_v2._model_entry[2] is None
