@@ -9,3 +9,9 @@ export function splitTitle(title: string): { name: string; date: string } {
     date: day ? day.toLocaleDateString(language, { day: "numeric", month: "short", year: "numeric" }) : "",
   };
 }
+
+/** ISO date prefix (YYYY-MM-DD) when the match title starts with a date, else empty string. */
+export function titleDateKey(title: string): string {
+  const found = title.match(/^(\d{4}-\d\d-\d\d)\b/);
+  return found ? found[1] : "";
+}

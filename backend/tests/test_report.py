@@ -237,3 +237,57 @@ def test_the_board_knows_better_than_whoever_looked_at_the_pictures():
     assert report.mark_of(rally, [guess]) == guess
     assert report.mark_of(rally | dict(won="left"), [guess]) is None
     assert report.mark_of(rally | dict(won="left"), [guess, said]) == said
+
+
+def test_match_summary_counts_points_serve_return_and_misses():
+    rep = dict(
+        rallies=[
+            dict(winner="me", serving=True, strokes=3),
+            dict(winner="rival", serving=True, strokes=5),
+            dict(winner="me", serving=False, strokes=4),
+            dict(winner="none", serving=True, strokes=10),  # warm-up ignored
+            dict(winner=None, serving=None, strokes=2),  # unknown winner, counts for avg_hits
+        ],
+        shots=[
+            dict(mine=True, kind="forehand", ends="in"),
+            dict(mine=True, kind="forehand", ends="net"),
+            dict(mine=True, kind="backhand", ends="out"),
+            dict(mine=True, kind="serve", ends="in"),  # serves not counted in fh/bh
+            dict(mine=False, kind="forehand", ends="out"),  # rival shots ignored
+            dict(mine=True, kind="backhand", ends=None),  # unknown outcome ignored
+        ],
+        games=[[11, 8], [9, 11], [11, 6]],
+        confirmed=True,
+    )
+    assert report.match_summary(rep) == dict(
+        points_won=2,
+        points_total=3,
+        serve_won=1,
+        serve_total=2,
+        return_won=1,
+        return_total=1,
+        fh_miss=1,
+        fh_total=2,
+        bh_miss=1,
+        bh_total=1,
+        avg_hits=3.5,
+        games=[[11, 8], [9, 11], [11, 6]],
+    )
+
+
+def test_match_summary_handles_empty_report():
+    empty = dict(rallies=[], shots=None, games=[[11, 5]], confirmed=False)
+    assert report.match_summary(empty) == dict(
+        points_won=0,
+        points_total=0,
+        serve_won=0,
+        serve_total=0,
+        return_won=0,
+        return_total=0,
+        fh_miss=0,
+        fh_total=0,
+        bh_miss=0,
+        bh_total=0,
+        avg_hits=None,
+        games=[],
+    )

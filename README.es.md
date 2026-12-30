@@ -16,7 +16,8 @@ TT-data convierte grabaciones con trípode o directos largos de torneo en estad�
 - **Seguimiento de la bola (incluso oculta):** sigue la bola en 2D/3D, reconstruye tramos tapados por el cuerpo de los jugadores y proyecta botes y fallos a medidas oficiales ITTF (`274 × 152,5 cm`).
 - **Análisis táctico accionable:**
   - **Lo clave del partido:** resume qué te funciona (saque, resto, peloteos largos, golpe más seguro) y qué te cuesta puntos, con salto directo a esas jugadas.
-  - **Mapa de pista entera:** muestra dónde entran tus bolas y por dónde fallas (red, laterales o largas) siempre desde tu perspectiva, además de qué botes del rival fallas más.
+  - **Mapa de pista entera:** muestra dónde entran tus bolas y por dónde fallas (red, laterales o largas) siempre desde tu perspectiva, además de qué bolas del rival fallas más por zona, velocidad y efecto 3D (incluyendo saques, estimado por física de vuelo/rebote y cinemática de postura opcional).
+  - **Tendencias y evolución entre partidos (beta):** agrupa entre varios partidos qué tipos de bola te cuestan más y sigue tu evolución partido a partido (saque, resto, fallos de derecha/revés, sets y golpes medios por punto) desde la portada.
   - **Golpes y revisión rápida:** conteo de derecha, revés y saque con detección automática de rivales zurdos y revisión a cámara lenta con opción de deshacer.
 - **Repeticiones en 3D opcionales:** reconstruye las jugadas en Three.js (*Vídeo*, *Tus ojos*, *Rival*, *Arriba*, *Lado*) con cuerpos 3D, pala y efecto estimado. Incluye la casilla **3D rápido: solo jugadas** para omitir los ratos entre puntos y ahorrar casi la mitad de tiempo.
 - **Bilingüe y pensado para móvil:** interfaz en español e inglés con reproducción inline adaptada a móvil y escritorio.
@@ -120,6 +121,7 @@ La aplicación funciona de base sin descargar nada extra, pero estos modelos opc
    - **Resumen:** marcador por sets, **Lo clave del partido**, mapa de pista entera (toca cualquier zona para ver esas jugadas), qué bolas fallas más y conteo/revisión de golpes.
    - **Puntos:** desglose por duración del peloteo, saque, último golpe y set — toca cualquier número para ver esos puntos seguidos.
    - **3D:** repetición sincronizada con el vídeo (*Vídeo*, *Tus ojos*, *Rival*, *Arriba*, *Lado*), cámara lenta y resumen de efecto.
+   - **Tendencias entre partidos (portada):** a partir de 2 partidos analizados, despliega **Tendencias entre partidos** en la portada para filtrar partidos y ver tanto las bolas que más fallas como tu evolución.
    - **Atajos de teclado en escritorio** *(con el reproductor enfocado o ampliado)*: `Espacio`/`K` reproducir/pausar, `←`/`→` ±2 s, `Shift+←`/`Shift+→` o `[`/`]` jugada anterior/siguiente, `M` silenciar, `F` ampliar y `Esc` salir de la vista ampliada.
 
 ---
@@ -127,7 +129,7 @@ La aplicación funciona de base sin descargar nada extra, pero estos modelos opc
 ## Consejos y límites reales
 
 - **Grabación:** el mejor resultado se consigue con cámara fija detrás o en una esquina elevada. Pequeños golpes o desplazamientos de cámara se enderezan automáticamente.
-- **Fotogramas por segundo:** funciona a 30 fps (YouTube/móvil normal), aunque 60 fps mejora el seguimiento en golpes rápidos. El efecto se estima por la caída de la bola y es aproximado (120+ fps ayuda mucho).
+- **Fotogramas por segundo:** funciona a 30 fps (YouTube/móvil normal), aunque 60 fps mejora el seguimiento en golpes rápidos. El efecto se estima por física 3D de vuelo y rebote (y cinemática de postura opcional), por lo que a 30 fps es orientativo; 60–120+ fps afinan aún más la estimación.
 - **Tiempos orientativos (RTX 3060 12 GB, partido de ~15 min):**
   - Análisis base (bola, botes, pose, marcador, golpes) y estadísticas: **~7–10 min** (siempre se calculan antes que el 3D de cualquier otro partido).
   - Escenas 3D: **~45–60 min** con **3D rápido (solo jugadas)**, o **~1,5–2 h** incluyendo los ratos entre puntos. Se ejecuta en segundo plano.

@@ -20,7 +20,7 @@ Sistema local de análisis de partidos de tenis de mesa a partir de vídeos de Y
 5. **Análisis completo y 3D en segundo plano (`analysis.py`, `story.py`, `scenes.py`):**
    - **Análisis base (`analysis.json` + `strokes.json`):** tracking neuronal de bola (`neural.py`, WASB) o clásico (`ball.py`), lectura del marcador físico/digital (`scoreboard.py`, `scoring.py`), pose (`pose.py`), corte de jugadas (`cut.py`) y clasificación de golpes (`strokes.py`, `gesture.py`).
    - **Reconstrucción de jugadas (`story.py`, `chain.py`, `flight.py`, `sound.py`, `shots.py`):** reconstruye cada rally en 3D incluso cuando la bola queda oculta, detecta al rival zurdo y calcula dónde entra o por dónde sale cada golpe.
-   - **Informe táctico (`report.py`):** cruza marcador, turnos reglamentarios de saque, golpes y tiros; cacheado en memoria por versión de ficheros.
+   - **Informe táctico y tendencias (`report.py`, `spin.py`, `spin_v2.py`, `spin_pose.py`):** cruza marcador, turnos reglamentarios de saque, golpes, tiros y efecto 3D (física de vuelo + rebote con fricción, arranque neuronal BiGRU opcional y cascada de cinemática de pose 2D en NumPy puro, incluyendo saques). Cacheado por partido (`spins.json` incremental por jugada) y agregado entre partidos en `/api/trends/balls` (bolas recibidas + evolución).
    - **Escenas 3D (`scenes.py`, `spin.py`, `workers/bodies.py`, `workers/rackets.py`):** ajusta cuerpos 3D (Multi-HMR 2), palas (RacketVision) y efecto estimado de la bola; cede prioridad a los análisis y estadísticas de otros partidos.
 
 ---
@@ -42,6 +42,7 @@ TT-data/
 │   ├── pyproject.toml
 │   ├── scripts/                 # Instaladores opcionales de pesos (table, wasb, bodies, rackets)
 │   ├── workers/                 # Procesos aislados de ajuste 3D (bodies.py, rackets.py, contact.py)
+│   ├── experiments/spin_dl/     # Laboratorio sim-to-real y fusión pose 2D (aislado de producción)
 │   ├── src/tt_data/
 │   │   ├── main.py              # FastAPI: API REST, colas, caché de informes y estáticos
 │   │   ├── config.py            # Rutas de datos (data/ o TT_DATA_DIR)
@@ -61,15 +62,16 @@ TT-data/
 │   │       ├── pose.py / gesture.py / strokes.py / cut.py
 │   │       ├── analysis.py      # Orquestación y persistencia incremental por partido
 │   │       ├── space.py / flight.py / sound.py / chain.py / story.py
-│   │       ├── shots.py / report.py / spin.py / scenes.py / inline.py
+│   │       ├── shots.py / report.py / spin.py / spin_v2.py / spin_pose.py / scenes.py / inline.py
 │   └── tests/
 ├── frontend/
 │   ├── package.json             # React 18 + Vite 5 + TypeScript + Three.js
 │   └── src/
 │       ├── api/                 # Cliente REST tipado
 │       ├── hooks/               # useClip, useJob
+│       ├── util/                # ballTypes, title, time
 │       ├── i18n/                # Bilingüe ES/EN transparente vía jsx-runtime
-│       └── components/          # Library, SourceView, MatchView, LivePlayer, Report,
+│       └── components/          # Library, BallTrends, SourceView, MatchView, LivePlayer, Report,
 │                                # Highlights, Shots, Court, Strokes, Rallies3D, Scene3D, Calibrator
 └── data/                        # Ignorado en git (sources/, matches/, weights/, tools/)
 ```

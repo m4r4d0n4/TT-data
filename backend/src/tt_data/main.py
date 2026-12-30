@@ -852,7 +852,8 @@ def create_app(
 
     @app.get("/api/trends/balls")
     def ball_trends() -> dict:
-        """Received opponent balls per match, for cross-match spin/speed/placement stats."""
+        """Received opponent balls and compact evolution stats per match."""
+        from tt_data.pipeline import report as report_mod
         from tt_data.pipeline import shots as shots_mod
 
         items = []
@@ -866,11 +867,10 @@ def create_app(
             except Exception:  # noqa: BLE001
                 logger.warning("Skipping match %s in ball trends", match.id, exc_info=True)
                 continue
-            if not rep.get("shots"):
-                continue
-            balls = shots_mod.faced(rep["shots"])
-            if balls:
-                items.append(dict(id=match.id, name=match.name, balls=balls))
+            balls = shots_mod.faced(rep["shots"]) if rep.get("shots") else []
+            stats = report_mod.match_summary(rep)
+            if balls or stats["points_total"] > 0:
+                items.append(dict(id=match.id, name=match.name, balls=balls, stats=stats))
         return dict(matches=items)
 
     @app.put("/api/matches/{match_id}/report/winner")

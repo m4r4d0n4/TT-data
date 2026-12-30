@@ -16,7 +16,8 @@ TT-data turns raw tripod or tournament recordings into automatic match stats, fu
 - **Ball tracking (including hidden segments):** Tracks the ball in 2D/3D, reconstructs trajectories when occluded behind a player, and projects every bounce and miss onto official ITTF table coordinates (`274 × 152.5 cm`).
 - **Actionable match insights:**
   - **Match takeaways:** Highlights what works (serve, return, long rallies, reliable strokes) and what costs you points, with 1-click video playback of those rallies.
-  - **Full-court shot & miss map:** See every ball that lands in, hits the net, or goes wide/long from your perspective, plus which incoming opponent bounces you miss most.
+  - **Full-court shot & miss map:** See every ball that lands in, hits the net, or goes wide/long from your perspective, plus which incoming opponent balls you miss most by zone, speed, and 3D spin (including serves, estimated from flight/bounce physics and optional pose kinematics).
+  - **Cross-match trends & evolution (beta):** Aggregate your toughest incoming ball types across multiple matches and track match-to-match evolution (serve/return win %, forehand/backhand misses, games, and rally length) directly from the home page.
   - **Stroke breakdown & review:** Forehand, backhand, and serve counts with automatic left-handed opponent detection and quick slow-motion correction.
 - **Optional 3D replays:** Rebuilds rallies in interactive Three.js 3D (video, first-person, opponent, top, and side views) with fitted 3D bodies, rackets, and spin estimation. Includes a **Fast 3D (rallies only)** toggle that skips between-point walks to cut processing time nearly in half.
 - **Bilingual & mobile-friendly:** Built-in English and Spanish UI with inline canvas playback that works cleanly on phones as well as desktop.
@@ -120,6 +121,7 @@ The core app runs out of the box, and installing these optional models unlocks a
    - **Overview:** Match score, key takeaways, full-court ball/miss map (tap any zone to watch those rallies), toughest incoming balls, and stroke summary/review.
    - **Points:** Breakdown by rally length, server, last stroke, and game — tap any number to replay those points back-to-back.
    - **3D:** Interactive 3D replay synchronized with the video (*Video*, *Your eyes*, *Opponent*, *Top*, *Side*), slow motion, and spin summary.
+   - **Trends across matches (home page):** Once you have 2+ analysed matches, open **Trends across matches** on the home screen to filter matches and compare both your hardest incoming ball types and your match-to-match evolution.
    - **Desktop keyboard shortcuts** *(when the player is focused or expanded)*: `Space` / `K` play-pause, `←` / `→` ±2 s, `Shift+←` / `Shift+→` or `[` / `]` previous/next rally, `M` mute, `F` expand, `Esc` exit expanded view.
 
 ---
@@ -127,7 +129,7 @@ The core app runs out of the box, and installing these optional models unlocks a
 ## Practical Notes & Limitations
 
 - **Camera setup:** Works best with a fixed camera behind or at an elevated corner of the table. Slight camera bumps are straightened automatically.
-- **Frame rate:** Works at 30 fps (standard YouTube/phone video), though 60 fps improves fast ball tracking. Spin estimation from flight curvature is approximate — 120+ fps helps if you care most about spin.
+- **Frame rate:** Works at 30 fps (standard YouTube/phone video), though 60 fps improves fast ball tracking. Spin is estimated from 3D flight/bounce physics (plus optional pose kinematics) and stays approximate at 30 fps — 60–120+ fps improves precision further.
 - **Processing times (RTX 3060 12 GB, ~15 min match):**
   - Base analysis (ball, bounces, pose, scoreboard, strokes) & stats: **~7–10 min** (runs first for every queued match).
   - 3D replays: **~45–60 min** with **Fast 3D (rallies only)**, or **~1.5–2 h** including between-point walks. Runs in the background automatically.

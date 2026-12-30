@@ -533,6 +533,25 @@ body:has(.live.wide) { overflow: hidden; }
 .trends-body { padding: 4px 0 18px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .chips button { min-height: 36px; padding: 4px 12px; font-size: 14px; }
+.evo-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0 16px; }
+.evo-card { background: var(--panel-2); border-radius: 10px; padding: 10px 12px; display: grid; gap: 4px; }
+.evo-head { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: 13px; color: var(--muted); }
+.evo-val { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.evo-val strong { font-size: 22px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.evo-spark { display: block; width: 100%; height: 32px; overflow: visible; margin-top: 2px; }
+.evo-spark .mid { stroke: var(--border); stroke-dasharray: 2 3; stroke-width: 1; }
+.evo-spark polyline { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.evo-spark.good polyline { stroke: var(--me); }
+.evo-spark.good circle { fill: var(--me); }
+.evo-spark.warn polyline { stroke: var(--rival); }
+.evo-spark.warn circle { fill: var(--rival); }
+.evo-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 8px 0; }
+.evo-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.evo-table th, .evo-table td { padding: 8px 6px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+.evo-table th:first-child, .evo-table td:first-child { text-align: left; white-space: normal; min-width: 140px; }
+.evo-table th { font-weight: 600; color: var(--muted); font-size: 12px; }
+.evo-match-btn { background: none; border: 0; padding: 0; min-height: 0; text-align: left; font-weight: 600; color: var(--text); cursor: pointer; }
+.evo-match-btn:hover { text-decoration: underline; }
 .highlights { margin: 8px 0 24px; }
 .highlights ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 6px; }
 .highlights button { display: grid; grid-template-columns: 10px 1fr auto; align-items: center; gap: 10px;
