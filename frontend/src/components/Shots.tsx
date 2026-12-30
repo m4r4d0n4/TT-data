@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Court, Cross, area, cell, project, where, BACK, DEPTH, NET_DRAWN, SIDE, WIDTH, type Spot } from "./Court";
 import { strokeNames, type MatchReport, type ReportRally, type Shot } from "../api/client";
+import { analyzeBallTypes } from "../util/ballTypes";
 
 type Play = (title: string, rallies: ReportRally[]) => void;
 
@@ -132,6 +133,10 @@ export function Misses({report, shots, play}: { report: MatchReport; shots: Shot
     const all = shots.filter(s => s.mine === own && s.kind === kind && s.speed).map(s => s.speed!).sort((a,b) => a-b);
     return all.length >= 5 ? all[Math.floor(all.length/2)] : null;
   };
+  const types = analyzeBallTypes(
+    faced.map(f => ({ ...f, land: f.ball.land!, speed: f.ball.speed, spin: f.ball.spin })),
+  );
+  const hasBeta = types.bySpin.length > 0 || types.byPace.length > 0;
   return <>
     <h3>Qué bolas fallas más</h3>
     {worst && <p>La que más te cuesta: <strong>{rows[worst.r]} {columns[worst.c]}</strong>.{" "}
@@ -165,6 +170,19 @@ export function Misses({report, shots, play}: { report: MatchReport; shots: Shot
         play={() => play(`Fallos de ${strokeNames[kind].toLowerCase()}`, rallies(report, bad))}/>
         {pace && <p className="muted small">Sale a unos {pace} km/h.</p>}</div>;
     })}
+    {hasBeta && <>
+      <h4>Por efecto y velocidad <span className="badge">beta</span></h4>
+      {types.bySpin.map(b => <Bar key={b.key} name={b.label} part={b.missed.length} all={b.all.length}
+        play={() => show(b.label, b.missed)}/>)}
+      {types.byPace.map(b => <Bar key={b.key} name={b.label} part={b.missed.length} all={b.all.length}
+        play={() => show(b.label, b.missed)}/>)}
+      {types.combos.length > 0 && <>
+        <p className="muted small">Tipos de bola que más fallas en este partido:</p>
+        {types.combos.map(b => <Bar key={b.key} name={b.label} part={b.missed.length} all={b.all.length}
+          play={() => show(b.label, b.missed)}/>)}
+      </>}
+      <p className="muted small">Beta: el efecto se estima por la curva de vuelo (sin saques). En un solo partido hay pocas bolas por tipo.</p>
+    </>}
     <p className="muted small">Son estimaciones a partir de una sola cámara: fíate de las tendencias, no de cada número.</p>
   </>;
 }

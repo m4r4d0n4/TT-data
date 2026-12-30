@@ -4,6 +4,7 @@ import type { MatchSegment, SourceVideo } from "../api/types";
 import { fmtTime } from "../util/time";
 import { splitTitle } from "../util/title";
 import { ImportForm } from "./ImportForm";
+import { BallTrendsCard } from "./BallTrends";
 
 interface Props {
   sources: SourceVideo[];
@@ -54,6 +55,7 @@ export function Library({ sources, matches, loaded, onOpen, onCreated }: Props) 
     {(adding || empty) && <ImportForm onCreated={onCreated}/>}
     <ul className="matches">{[...matches].sort((a, b) => Number(a.status === "failed") - Number(b.status === "failed")).map(m =>
       <MatchCard key={m.id} match={m} onOpen={() => onOpen("match", m.id)}/>)}</ul>
+    <BallTrendsCard matchCount={matches.filter(m => m.status === "ready" && m.calibration).length}/>
     {waiting.length > 0 && <><h2>Vídeos por preparar</h2>{videos(waiting)}</>}
     {others.length > 0 && <details><summary>Vídeos originales</summary>{videos(others)}</details>}
   </section>;
