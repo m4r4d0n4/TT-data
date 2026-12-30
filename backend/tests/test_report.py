@@ -276,7 +276,8 @@ def test_match_summary_counts_points_serve_return_and_misses():
 
 
 def test_match_summary_handles_empty_report():
-    assert report.match_summary(dict(rallies=[], shots=None, games=[])) == dict(
+    empty = dict(rallies=[], shots=None, games=[[11, 5]], confirmed=False)
+    assert report.match_summary(empty) == dict(
         points_won=0,
         points_total=0,
         serve_won=0,

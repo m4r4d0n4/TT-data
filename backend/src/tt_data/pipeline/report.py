@@ -376,5 +376,5 @@ def match_summary(rep: dict) -> dict:
         bh_miss=bh_miss,
         bh_total=bh_total,
         avg_hits=round(sum(hits) / len(hits), 1) if hits else None,
-        games=list(rep.get("games") or []),
+        games=list(rep.get("games") or []) if rep.get("confirmed") else [],
     )
