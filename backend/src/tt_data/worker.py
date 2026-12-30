@@ -2,10 +2,12 @@
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+from contextlib import suppress
 from pathlib import Path
 
 WORKERS = Path(__file__).resolve().parents[2] / "workers"
@@ -54,7 +56,12 @@ def run(command, check, urgent, progress, every=1.0, message="Preparando el 3D")
     env.pop("PYTHONPATH", None)
     with tempfile.TemporaryFile("w+", encoding="utf-8") as errors:
         process = subprocess.Popen(
-            command, stdout=subprocess.PIPE, stderr=errors, text=True, env=env
+            command,
+            stdout=subprocess.PIPE,
+            stderr=errors,
+            text=True,
+            env=env,
+            start_new_session=(os.name == "posix"),
         )
 
         def listen():
@@ -77,7 +84,11 @@ def run(command, check, urgent, progress, every=1.0, message="Preparando el 3D")
                         raise Postponed from None
         finally:
             if process.poll() is None:
-                process.kill()
+                if os.name == "posix":
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
                 process.wait()
             listener.join(5)
             process.stdout.close()
