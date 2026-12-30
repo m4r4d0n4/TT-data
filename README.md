@@ -164,6 +164,7 @@ Or install individual models one by one:
   - Base analysis (ball, bounces, pose, scoreboard, strokes) & stats: **~7–10 min** (runs first for every queued match).
   - 3D replays: **~45–60 min** with **Fast 3D (rallies only)**, or **~1.5–2 h** including between-point walks. Runs in the background automatically.
 - **Estimates:** Occluded ball trajectories, stroke types, and winners without a visible scoreboard are estimates (~82% winner accuracy from ball alone without a scoreboard; near-complete when a scoreboard is readable). Any point winner or stroke label can be corrected in 1 tap.
+- **YouTube sign-in prompts:** YouTube occasionally asks `yt-dlp` to confirm you're signed in. You can export your own browser cookies (`cookies.txt`, Netscape format) and upload them in **Add a match → Options** (saved locally with `0600` permissions in `data/youtube_cookies.txt`), or pass `TT_YTDLP_COOKIES=/path/to/cookies.txt`.
 
 ---
 
