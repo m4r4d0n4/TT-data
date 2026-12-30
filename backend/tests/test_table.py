@@ -84,3 +84,83 @@ def test_people_in_the_way_need_two_moments_that_agree(monkeypatch):
     assert table.search("video", None) == answers["d"]
     del answers["d"]
     assert table.search("video", None) is None
+
+
+def test_guess_initial_side_picks_far_or_near_from_references(tmp_path, monkeypatch):
+    from tt_data.models import BBox, PlayerReference, SourceVideo
+    from tt_data.pipeline import pose, strokes
+
+    # Synthetic frame: green shirt at far end, blue shirt at near end.
+    frame = np.full((180, 320, 3), 120, dtype=np.uint8)
+    frame[40:105, 85:135] = (30, 200, 30)  # BGR green around (0.34, 0.42)
+    frame[65:135, 160:215] = (200, 40, 20)  # BGR blue around (0.58, 0.56)
+
+    def joints_at(x, y):
+        j = [None] * 17
+        j[5], j[6] = (x - 0.04, y - 0.04), (x + 0.04, y - 0.04)
+        j[11], j[12] = (x - 0.03, y + 0.06), (x + 0.03, y + 0.06)
+        j[13], j[14] = (x - 0.03, y + 0.10), (x + 0.03, y + 0.10)
+        return dict(joints=j)
+
+    monkeypatch.setattr(strokes, "read_frame", lambda *_: (frame, 0.0))
+    monkeypatch.setattr(
+        pose, "estimate", lambda *_: [joints_at(0.34, 0.42), joints_at(0.58, 0.56)]
+    )
+
+    # Reference points to green player -> far; reference to blue player -> near.
+    ref_green = [(tmp_path / "proxy.mp4", 1.0, (0.27, 0.23, 0.42, 0.58))]
+    ref_blue = [(tmp_path / "proxy.mp4", 1.0, (0.50, 0.36, 0.67, 0.75))]
+    assert strokes.guess_initial_side(tmp_path / "m.mp4", CORNERS, ref_green, tmp_path, 60) == "far"
+    assert strokes.guess_initial_side(tmp_path / "m.mp4", CORNERS, ref_blue, tmp_path, 60) == "near"
+    assert strokes.guess_initial_side(tmp_path / "m.mp4", CORNERS, [], tmp_path, 60) is None
+
+    # End-to-end /api/matches/{id}/table includes player_side when source has references.
+    app = create_app(Settings.from_data_dir(tmp_path / "app"))
+    store = app.state.store
+    src = SourceVideo(
+        id="s1",
+        url="https://example.com",
+        title="t",
+        duration_sec=120,
+        status="ready",
+        player_references=[
+            PlayerReference(reference_time_sec=1.0, bbox=BBox(x1=0.27, y1=0.23, x2=0.42, y2=0.58))
+        ],
+    )
+    store.upsert_source(src)
+    store.source_proxy_path("s1").parent.mkdir(parents=True, exist_ok=True)
+    store.source_proxy_path("s1").touch()
+    match = MatchSegment(
+        id="m1", source_id="s1", name="x", start_sec=0, end_sec=60, duration_sec=60
+    )
+    store.upsert_match(match.model_copy(update=dict(status="ready")))
+    store.match_dir("m1").mkdir(parents=True, exist_ok=True)
+    store.match_video_path("m1").touch()
+    monkeypatch.setattr(table, "looker", lambda _: None)
+    monkeypatch.setattr(table, "search", lambda *_: dict(corners=CORNERS, posts=[]))
+    with TestClient(app) as client:
+        body = client.get("/api/matches/m1/table").json()
+        assert body["player_side"] == "far"
+        assert np.allclose(body["found"]["corners"], CORNERS)
+        # Excluded references must omit player_side.
+        store.upsert_source(
+            src.model_copy(
+                update=dict(
+                    player_references=[
+                        PlayerReference(
+                            excluded=True,
+                            reference_time_sec=1.0,
+                            bbox=BBox(x1=0.27, y1=0.23, x2=0.42, y2=0.58),
+                        )
+                    ]
+                )
+            )
+        )
+        assert "player_side" not in client.get("/api/matches/m1/table").json()
+        # Unexpected errors inside guess_initial_side must never break GET /table.
+        store.upsert_source(src)
+        monkeypatch.setattr(
+            strokes, "guess_initial_side", lambda *a, **kw: (_ for _ in ()).throw(ZeroDivisionError)
+        )
+        fallback = client.get("/api/matches/m1/table").json()
+        assert "player_side" not in fallback and np.allclose(fallback["found"]["corners"], CORNERS)

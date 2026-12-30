@@ -195,6 +195,71 @@ def looks(frame, joints, references):
     return max((similarity(sig, r) for r in references), default=None) if sig else None
 
 
+def guess_initial_side(path, corners, references, weights, duration=None):
+    """Guess whether the user starts at ``'near'`` or ``'far'`` using saved references.
+
+    Samples a few frames from the opening minutes (before any change of ends), runs the fast
+    pose model, and compares the two players closest to each end of the table against the user's
+    clothing references. Returns ``None`` when references/weights are missing or ambiguous.
+    """
+    marks = []
+    for video, time, box in references:
+        try:
+            frame, _ = read_frame(video, time)
+        except (OSError, ValueError):
+            continue
+        h, w = frame.shape[:2]
+        x1, y1, x2, y2 = box
+        sig = signature_from_box(frame, (int(x1 * w), int(y1 * h), int(x2 * w), int(y2 * h)))
+        if sig:
+            marks.append(sig)
+    if not marks or len(corners) != 4:
+        return None
+
+    from . import pose
+
+    along = depth(corners)
+    ends = dict(far=np.mean(corners[:2], axis=0), near=np.mean(corners[2:], axis=0))
+    limit = min(float(duration or 0.0), 240.0)
+    sample_times = [limit * f for f in (0.15, 0.30, 0.45, 0.60)] if limit > 2.0 else [0.0]
+
+    leads = []
+    for t in sample_times:
+        try:
+            frame, _ = read_frame(path, t)
+            people = pose.estimate(frame, weights, True, pose.QUICK)
+        except (ImportError, OSError, RuntimeError, ValueError):
+            return None
+        chosen = {}
+        for person in people:
+            joints = person["joints"]
+            if any(joints[i] is None for i in SHOULDERS):
+                continue
+            a, b = (joints[i] for i in SHOULDERS)
+            mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+            pos = along(*mid)
+            if not -0.9 <= pos <= 1.9:
+                continue
+            side = "near" if pos > 0.5 else "far"
+            gap = distance(mid, ends[side])
+            if gap > 0.55:
+                continue
+            if side not in chosen or gap < chosen[side][0]:
+                chosen[side] = (gap, joints)
+        if "near" in chosen and "far" in chosen:
+            near_score = looks(frame, chosen["near"][1], marks)
+            far_score = looks(frame, chosen["far"][1], marks)
+            if near_score is not None and far_score is not None:
+                leads.append(near_score - far_score)
+
+    if not leads:
+        return None
+    mean = float(np.mean(leads))
+    if abs(mean) < 0.04:
+        return None
+    return "near" if mean > 0 else "far"
+
+
 def serving_side(strikes, landed):
     """Who served, judging by what is seen first: the return or the two serve bounces."""
     if not strikes or not landed:

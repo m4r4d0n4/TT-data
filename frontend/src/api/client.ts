@@ -11,6 +11,7 @@ import type {
   ScanResult,
   SearchParams,
   SourceVideo,
+  TableSide,
 } from "./types";
 
 export class ApiError extends Error {
@@ -310,7 +311,10 @@ export const api = {
   matchFrameUrl: (id: string, t: number, w?: number) =>
     `/api/matches/${id}/frame?t=${t.toFixed(2)}${w ? `&w=${w}` : ""}`,
   findTable: (id: string) =>
-    request<{ found: { corners: [number, number][]; posts: [number, number][] } | null }>("GET", `/api/matches/${id}/table`),
+    request<{
+      found: { corners: [number, number][]; posts: [number, number][] } | null;
+      player_side?: TableSide | null;
+    }>("GET", `/api/matches/${id}/table`),
   saveCalibration: (id: string, cfg: CalibrationConfig) =>
     request<CalibrationResult>("PUT", `/api/matches/${id}/calibration`, cfg),
   calibrationPreview: (id: string, cfg: CalibrationConfig, kind: "table" | "overlay" | "scoreboard") =>

@@ -336,6 +336,22 @@ summary { color: var(--muted); padding: 12px 0; }
 .zoom-window { overflow: auto; max-height: 60vh; border-radius: 8px; }
 .zoom-window .stage { cursor: pointer; }
 .zoom-window .handle { box-shadow: 0 0 0 1px white; }
+.side-badge {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #fff;
+  background: rgba(236, 72, 153, 0.92);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  z-index: 3;
+}
+.side-badge:hover { background: rgba(219, 39, 119, 0.98); }
 .modes button { flex: 1 1 110px; }
 .layers { display:grid; grid-template-columns:repeat(4,1fr); gap:5px; margin-top:10px; }
 .layers button { padding:4px; font-size:14px; }
