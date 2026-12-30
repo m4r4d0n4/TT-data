@@ -1,0 +1,23 @@
+services:
+  tt-data:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        INSTALL_GPU: "1"
+        UID: "${TT_UID:-1000}"
+        GID: "${TT_GID:-1000}"
+    image: tt-data:gpu
+    ports:
+      - "${TT_BIND:-127.0.0.1}:${TT_PORT:-8000}:8000"
+    volumes:
+      - "${TT_DATA_HOST_DIR:-./data}:/data"
+    shm_size: "2gb"
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

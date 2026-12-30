@@ -1,0 +1,252 @@
+import type {
+  CalibrationConfig,
+  CalibrationResult,
+  DetectedPerson,
+  Handedness,
+  Health,
+  JobStatus,
+  MatchSegment,
+  PlayerReference,
+  PlayerSegmentCandidate,
+  ScanResult,
+  SearchParams,
+  SourceVideo,
+} from "./types";
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const data = await res.json();
+      detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+    } catch {
+      /* not JSON */
+    }
+    throw new ApiError(res.status, detail);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+async function postImage(path: string, body: unknown): Promise<string> {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      detail = (await res.json()).detail ?? detail;
+    } catch {
+      /* ignore */
+    }
+    throw new ApiError(res.status, String(detail));
+  }
+  return URL.createObjectURL(await res.blob());
+}
+
+export interface ScoreEvent {
+  time: number;
+  left: number;
+  right: number;
+  kind: "initial" | "point" | "reset" | "review";
+  finished: boolean;
+}
+
+export interface Pose {
+  joints: ([number, number] | null)[];
+  elbow: number | null;
+  leftKnee: number | null;
+  rightKnee: number | null;
+}
+
+export interface Rally { start: number; serve: number; end: number; hits: number }
+
+export type StrokeKind = "forehand" | "backhand" | "serve";
+export const strokeNames: Record<StrokeKind, string> = {
+  forehand: "Derecha", backhand: "Revés", serve: "Saque",
+};
+export interface StrokeLabel { time: number; kind: StrokeKind | "none"; mine: boolean }
+export interface Stroke {
+  time: number; rally: number; mine: boolean; kind: StrokeKind | null; sure: boolean;
+  side: "near" | "far"; seen: boolean; head: [number, number] | null;
+  /** False in the warm-up and other rallies that are not points. */
+  counted: boolean;
+  label: (StrokeLabel & { by?: string }) | null;
+}
+
+export type Winner = "me" | "rival" | "none";
+export interface ReportRally {
+  start: number; serve: number; end: number; set: number | null; winner: Winner | null;
+  /** ``doubt``: it does not look like a point, but nobody has said so. */
+  source: "board" | "user" | "doubt" | null; serving: boolean | null; strokes: number;
+  phase: "start" | "early" | "long" | null;
+  /** Last stroke of the user in the rally. */
+  last: StrokeKind | null;
+  /** Who seems to win from what the ball does, when nobody has said it. */
+  guess: "me" | "rival" | null;
+}
+/** Places in centimetres for whoever hits: from their left, and from the net. */
+export interface Shot {
+  rally: number; time: number; mine: boolean; kind: StrokeKind | null;
+  land: [number, number] | null; guess: boolean; came: [number, number] | null;
+  /** Where a lost ball goes, as seen by whoever hits; at 0 from the net if it does not pass it. */
+  miss: [number, number] | null;
+  ends: "in" | "net" | "out" | null; last: boolean; speed: number | null;
+}
+export interface MatchReport {
+  /** Null until the ball has been followed; then ``following`` tells how far it has got. */
+  shots: Shot[] | null;
+  following: number | null;
+  rallies: ReportRally[];
+  /** Rows from the net to the end line; columns from the left to the right of whoever hits. */
+  zones: Record<"mine" | "rival" | "mine_won" | "rival_lost", number[][]>;
+  games: [number, number][];
+  left: "near" | "far";
+  confirmed: boolean;
+}
+
+export interface Bounce { estimated?: boolean; time: number; x: number; y: number }
+
+export type Point3 = [number, number, number];
+/** Shape of a player. Binary fields are base64. */
+export interface Body {
+  vertices: string; origin: Point3; size: number; faces: string; bones: string; weights: string; cloth: string;
+  parents: number[]; offsets: Point3[]; hand: number; head: number;
+  racket: { at: Point3; grip: Point3; normal: Point3 };
+}
+/** How a player moves in a rally: ``turns`` holds a quaternion per bone and frame. */
+export interface Movement {
+  root: Point3[];
+  turns: number[][];
+}
+/** A rally in centimetres: x across the table, y from the far end to the near one, z upwards. */
+export interface Scene {
+  fps: number; start: number; end: number; me: "near" | "far";
+  quality: "good" | "doubtful" | "gap";
+  /** Null before and after its flight. */
+  ball: (Point3 | null)[];
+  /** Null if that player is out of the image between two rallies. */
+  players: Record<"near" | "far", Movement | null>;
+  /** What is known of the ball from each event to the next one. */
+  flights: ("seen" | "guess" | "wrong")[];
+  events: { kind: "toss" | "hit" | "bounce" | "net" | "end"; side: "near" | "far" | "net"; time: number; at: Point3 }[];
+  camera: { position: Point3; forward: Point3; fov: number };
+}
+
+export type Spin = "top" | "back";
+export const spinNames: Record<Spin, string> = { top: "liftada", back: "cortada" };
+
+/** What there is in 3D: ``ready`` can be opened, ``pending`` are on their way. */
+export interface Scenes {
+  rallies: {
+    rally: number; time: number; quality: "good" | "doubtful" | "none"; reason: string | null;
+    start: number | null; end: number | null;
+    /** False for the warm-up and whatever the user says is not a point. */
+    point: boolean;
+  }[];
+  /** The time between rallies, in pieces numbered like the rallies. */
+  gaps: { rally: number; start: number; end: number }[];
+  /** Spin of each stroke but the serves; null when it cannot be told. */
+  spins: { rally: number; time: number; mine: boolean; spin: Spin | null }[];
+  ready: number[];
+  pending: number;
+  state: "none" | "missing" | "working" | "failed" | "done";
+}
+
+export const api = {
+  scenes: (id: string) => request<Scenes>("GET", `/api/matches/${id}/scenes`),
+  bodies: (id: string) => request<Record<"me" | "rival", Body>>("GET", `/api/matches/${id}/scenes/bodies`),
+  scene: (id: string, rally: number) => request<Scene>("GET", `/api/matches/${id}/scenes/${rally}`),
+  analyse: (id: string) =>
+    request<{ job: JobStatus | null; rallies: Rally[] }>("POST", `/api/matches/${id}/analysis`),
+  pose: (id: string, t: number) => request<Pose[]>("GET", `/api/matches/${id}/pose?t=${t}`),
+  bounces: (id: string, start: number) =>
+    request<Bounce[]>("GET", `/api/matches/${id}/bounces?start=${start}`),
+  strokes: (id: string) => request<Stroke[]>("GET", `/api/matches/${id}/strokes`),
+  labelStroke: (id: string, label: StrokeLabel) =>
+    request<void>("PUT", `/api/matches/${id}/strokes/label`, label),
+  unlabelStroke: (id: string, time: number) =>
+    request<void>("DELETE", `/api/matches/${id}/strokes/label?t=${encodeURIComponent(time)}`),
+  report: (id: string) => request<MatchReport>("GET", `/api/matches/${id}/report`),
+  setWinner: (id: string, time: number, winner: Winner | null) =>
+    request<MatchReport>("PUT", `/api/matches/${id}/report/winner`, { time, winner }),
+  setBoardSide: (id: string, left: "near" | "far") =>
+    request<MatchReport>("PUT", `/api/matches/${id}/report/side`, { left }),
+  scoreboard: (id: string) => request<ScoreEvent[]>("POST", `/api/matches/${id}/scoreboard`),
+  health: () => request<Health>("GET", "/api/health"),
+  job: (id: string) => request<JobStatus>("GET", `/api/jobs/${id}`),
+
+  listSources: () => request<SourceVideo[]>("GET", "/api/sources"),
+  getSource: (id: string) => request<SourceVideo>("GET", `/api/sources/${id}`),
+  createSource: (url: string, proxyHeight: number) =>
+    request<{ source: SourceVideo; job: JobStatus }>("POST", "/api/sources", {
+      url,
+      proxy_height: proxyHeight,
+    }),
+  deleteSource: (id: string) => request<void>("DELETE", `/api/sources/${id}`),
+  proxyUrl: (id: string) => `/api/sources/${id}/proxy`,
+  sourceFrameUrl: (id: string, t: number, w?: number) =>
+    `/api/sources/${id}/frame?t=${t.toFixed(2)}${w ? `&w=${w}` : ""}`,
+  people: (id: string, t: number) =>
+    request<DetectedPerson[]>("GET", `/api/sources/${id}/people?t=${t.toFixed(2)}`),
+  findPlayer: (
+    id: string,
+    references: PlayerReference[],
+    handedness: Handedness,
+    params: SearchParams,
+  ) =>
+    request<JobStatus>("POST", `/api/sources/${id}/find-player`, {
+      references,
+      handedness,
+      ...params,
+    }),
+  scan: (id: string) => request<ScanResult>("GET", `/api/sources/${id}/scan`),
+  recompute: (id: string, params: Omit<SearchParams, "sample_interval_sec">) =>
+    request<SourceVideo>("POST", `/api/sources/${id}/segments/recompute`, params),
+  updateSegments: (id: string, segments: PlayerSegmentCandidate[]) =>
+    request<SourceVideo>("PUT", `/api/sources/${id}/segments`, { segments }),
+
+  listMatches: () => request<MatchSegment[]>("GET", "/api/matches"),
+  getMatch: (id: string) => request<MatchSegment>("GET", `/api/matches/${id}`),
+  extractMatch: (body: {
+    source_id: string;
+    name: string;
+    start_sec: number;
+    end_sec: number;
+    segment_id?: string;
+    max_height: number;
+    precise_cuts: boolean;
+    handedness: Handedness;
+    scenes_gaps?: boolean;
+    player_reference?: PlayerReference | null;
+  }) => request<{ match: MatchSegment; job: JobStatus }>("POST", "/api/matches", body),
+  updateMatch: (id: string, body: { name?: string; scenes_gaps?: boolean }) =>
+    request<MatchSegment>("PATCH", `/api/matches/${id}`, body),
+  renameMatch: (id: string, name: string) => request<MatchSegment>("PATCH", `/api/matches/${id}`, { name }),
+  deleteMatch: (id: string) => request<void>("DELETE", `/api/matches/${id}`),
+  matchVideoUrl: (id: string) => `/api/matches/${id}/video`,
+  matchFrameUrl: (id: string, t: number, w?: number) =>
+    `/api/matches/${id}/frame?t=${t.toFixed(2)}${w ? `&w=${w}` : ""}`,
+  findTable: (id: string) =>
+    request<{ found: { corners: [number, number][]; posts: [number, number][] } | null }>("GET", `/api/matches/${id}/table`),
+  saveCalibration: (id: string, cfg: CalibrationConfig) =>
+    request<CalibrationResult>("PUT", `/api/matches/${id}/calibration`, cfg),
+  calibrationPreview: (id: string, cfg: CalibrationConfig, kind: "table" | "overlay" | "scoreboard") =>
+    postImage(`/api/matches/${id}/calibration/preview?kind=${kind}`, cfg),
+};

@@ -1,0 +1,1174 @@
+"""FastAPI application: sources, player finder, selective extraction and calibration."""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import uuid
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import Body, FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from tt_data.config import Settings
+from tt_data.jobs import JobManager, ProgressCallback
+from tt_data.models import (
+    BBox,
+    CalibrationConfig,
+    CalibrationResult,
+    CreateSourceRequest,
+    CreateSourceResponse,
+    DetectedPerson,
+    ExtractMatchRequest,
+    ExtractMatchResponse,
+    FindPlayerRequest,
+    HealthResponse,
+    JobStatus,
+    MatchSegment,
+    PlayerSegmentCandidate,
+    Point2D,
+    RallyWinner,
+    RecomputeSegmentsRequest,
+    RenameMatchRequest,
+    ScanResult,
+    ScanSample,
+    ScoreboardSide,
+    SourceVideo,
+    StrokeLabel,
+    UpdateSegmentsRequest,
+)
+from tt_data.pipeline import calibration as calib_mod
+from tt_data.pipeline import ingest, steady
+from tt_data.pipeline import player_finder as pf
+from tt_data.pipeline.frames import encode_jpeg, iter_samples, read_frame
+from tt_data.storage import Store
+
+logger = logging.getLogger(__name__)
+
+JPEG = "image/jpeg"
+
+
+def _gpu_info() -> tuple[bool, str | None]:
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return True, torch.cuda.get_device_name(0)
+    except Exception:  # noqa: BLE001
+        pass
+    return False, None
+
+
+def create_app(
+    settings: Settings | None = None, detector: pf.PersonDetector | None = None
+) -> FastAPI:
+    settings = settings or Settings.from_data_dir()
+    store = Store(settings)
+    jobs = JobManager(max_workers=2)
+    # One match at a time on the GPU, without holding up imports.
+    analyses = JobManager(max_workers=1)
+    analysis_jobs: dict[str, tuple[str, str]] = {}
+    analysis_lock = threading.Lock()
+    # The 3D takes long: it waits whenever there is something to analyse.
+    builds = JobManager(max_workers=1)
+    build_jobs: dict[str, tuple[str, str]] = {}
+    untold_matches: set[str] = set()  # their numbers go before the 3D of any other
+    body_model = settings.data_dir / "tools" / "bodies"  # see scripts/install_bodies.py
+    table_model = settings.data_dir / "weights" / "utt-table.pt2"  # see scripts/install_table.py
+    table_lock = threading.Lock()
+    racket_model = settings.data_dir / "tools" / "rackets"  # see scripts/install_rackets.py
+    stopping = threading.Event()
+    labels_lock = threading.Lock()
+    report_cache: dict[str, tuple[tuple, dict]] = {}
+    report_lock = threading.Lock()
+    person_detector = detector or pf.PersonDetector(settings.data_dir / "weights" / "yolo11n.pt")
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):  # noqa: ANN202
+        _recover_interrupted(store)
+        # Finish pending analyses so every prepared match can be watched straight away.
+        for match in store.list_matches():
+            if match.status == "ready" and match.calibration:
+                try:
+                    if not start_analysis(match.id):
+                        start_scenes(match.id)
+                except (HTTPException, OSError):
+                    logger.exception("No se pudo analizar %s", match.id)
+        yield
+        stopping.set()
+        analyses.shutdown()
+        builds.shutdown()
+        jobs.shutdown()
+
+    app = FastAPI(title="TT-data", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    app.state.store = store
+    app.state.jobs = jobs
+    app.state.detector = person_detector
+
+    # --- helpers -----------------------------------------------------------------------
+
+    def get_source_or_404(source_id: str) -> SourceVideo:
+        src = store.get_source(source_id)
+        if not src:
+            raise HTTPException(404, "Vídeo fuente no encontrado")
+        return src
+
+    def get_match_or_404(match_id: str) -> MatchSegment:
+        match = store.get_match(match_id)
+        if not match:
+            raise HTTPException(404, "Partido no encontrado")
+        return match
+
+    def ready_proxy(source_id: str) -> Path:
+        src = get_source_or_404(source_id)
+        path = store.source_proxy_path(source_id)
+        if not src.proxy_ready or not path.exists():
+            raise HTTPException(409, "El proxy todavía no está listo")
+        return path
+
+    def ready_match_video(match_id: str) -> Path:
+        match = get_match_or_404(match_id)
+        path = store.match_video_path(match_id)
+        if match.status != "ready" or not path.exists():
+            raise HTTPException(409, "El vídeo del partido todavía no está listo")
+        return path
+
+    def frame_response(path: Path, t: float, max_width: int | None) -> Response:
+        try:
+            frame, actual = read_frame(path, t)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(400, f"No se pudo leer el frame: {exc}") from exc
+        return Response(
+            encode_jpeg(frame, max_width=max_width),
+            media_type=JPEG,
+            headers={"X-Frame-Time": f"{actual:.3f}", "Cache-Control": "max-age=3600"},
+        )
+
+    def analysis_input(match_id: str) -> tuple[Path, Path, tuple, float, tuple]:
+        path = ready_match_video(match_id)
+        match = get_match_or_404(match_id)
+        cfg = match.calibration
+        if not cfg:
+            raise HTTPException(422, "Marca primero la mesa")
+        config = (
+            tuple((p.x, p.y) for p in cfg.table_corners),
+            tuple((p.x, p.y) for p in cfg.scoreboard_corners or []),
+            cfg.player_handedness == "right",
+        )
+        source = store.get_source(match.source_id)
+        proxy = store.source_proxy_path(match.source_id) if source else None
+        marks = tuple(
+            (proxy, m.reference_time_sec, (m.bbox.x1, m.bbox.y1, m.bbox.x2, m.bbox.y2))
+            for m in (source.player_references if source and proxy.exists() else [])
+            if not m.excluded
+        )
+        player = (marks, cfg.player_initial_side)
+        return path, path.with_name("analysis.json"), config, match.duration_sec, player
+
+    def stored_analysis(match_id: str) -> dict | None:
+        from tt_data.pipeline import analysis
+
+        path, dest, config, _, player = analysis_input(match_id)
+        return analysis.load(path, dest, config, player)
+
+    def start_analysis(match_id: str) -> JobStatus | None:
+        """Queue the analysis unless it is stored or already under way."""
+        from tt_data.pipeline import analysis
+
+        path, dest, config, duration, player = analysis_input(match_id)
+        if analysis.load(path, dest, config, player):
+            return None
+        wanted = analysis.signature(path, config)
+
+        def work(progress: ProgressCallback) -> dict:
+            def check(value: float) -> None:
+                current = store.get_match(match_id)
+                if stopping.is_set() or not current or not current.calibration:
+                    raise analysis.Cancelled("Análisis cancelado")
+                if analysis.signature(path, analysis_input(match_id)[2]) != wanted:
+                    raise analysis.Cancelled("La mesa ha cambiado")
+                progress(value, "Analizando el partido")
+
+            check(0)
+            weights = settings.data_dir / "weights"
+            result = analysis.run(path, dest, weights, config, duration, check, player)
+            start_scenes(match_id)
+            return {"rallies": len(result["rallies"])}
+
+        with analysis_lock:
+            job_id, made_for = analysis_jobs.get(match_id, ("", ""))
+            job = analyses.get(job_id)
+            if job and made_for == wanted and job.status in ("queued", "running"):
+                return job
+            job = analyses.submit("analysis", work, "En cola: hay otro partido analizándose")
+            analysis_jobs[match_id] = (job.job_id, wanted)
+            return job
+
+    def analysing() -> bool:
+        with analysis_lock:
+            states = [analyses.get(job_id) for job_id, _ in analysis_jobs.values()]
+        return any(job and job.status in ("queued", "running") for job in states)
+
+    def scenes_input(match_id: str) -> tuple[Path, dict] | None:
+        """Folder of the 3D rallies and what they are made from, None before the analysis."""
+        from tt_data.pipeline import analysis, scenes, story
+
+        data = stored_analysis(match_id)
+        if not data:
+            return None
+        path, dest, config, _, _ = analysis_input(match_id)
+        cfg = get_match_or_404(match_id).calibration
+        posts = [(p.x, p.y) for p in cfg.net_posts or []]
+        folder = dest.with_name("scenes")
+        told = story.signature(data["signature"], posts)
+        return folder, dict(
+            folder=str(folder),
+            match=str(dest.parent),
+            story=told,
+            points=analysis.read_points(dest, board_left(match_id)),
+            video=str(path),
+            corners=config[0],
+            posts=posts,
+            hand=cfg.player_handedness,
+            signature=scenes.signature(told),
+        )
+
+    def not_points(match_id: str) -> set[int]:
+        """Rallies that are not points, such as the warm-up."""
+        from tt_data.pipeline import analysis, report
+
+        winners = analysis.read_points(analysis_input(match_id)[1], "far")["winners"]
+        return report.not_points(stored_analysis(match_id), winners)
+
+    def scenes_pending(match_id: str, folder: Path, signature: str) -> list[int] | None:
+        """What is still to be done, None if not even the plan is ready."""
+        from tt_data.pipeline import scenes
+
+        index = scenes.read(folder, signature)
+        if not index or not scenes.spun(index):
+            return None
+        match = store.get_match(match_id)
+        include_gaps = match.scenes_gaps if match else True
+        return scenes.pending(folder, index, not_points(match_id), include_gaps=include_gaps)
+
+    def loose_rackets(folder: Path) -> list[int]:
+        """Finished rallies whose rackets can still be corrected with the video."""
+        from tt_data.pipeline import scenes
+
+        return scenes.loose(folder) if (racket_model / "ready").exists() else []
+
+    def start_scenes(match_id: str) -> JobStatus | None:
+        """Queue the stories of the rallies and, if the body model is installed, their 3D."""
+        from tt_data import worker
+        from tt_data.pipeline import scenes as scenes_mod
+        from tt_data.pipeline import story
+
+        given = scenes_input(match_id)
+        if not given:
+            return None
+        folder, config = given
+        wanted = config["signature"]
+        full = (body_model / "ready").exists()
+
+        def untold() -> bool:
+            return story.read(folder.parent, config["story"]) is None
+
+        def drawn() -> bool:
+            left = scenes_pending(match_id, folder, wanted)
+            return left == [] and not loose_rackets(folder)
+
+        if not untold() and (not full or drawn()):
+            return None
+
+        def check() -> None:
+            current = store.get_match(match_id)
+            if stopping.is_set() or not current or not current.calibration:
+                raise worker.Stopped("3D cancelado")
+            now = scenes_input(match_id)
+            if not now or now[1]["signature"] != wanted:
+                raise worker.Stopped("El partido ha cambiado")
+
+        def urgent() -> bool:
+            return analysing() or bool(untold_matches - {match_id})
+
+        def later() -> dict:
+            """Back to the end of the queue."""
+            with analysis_lock:
+                build_jobs[match_id] = (builds.submit("scenes", work, "En cola").job_id, wanted)
+            return {}
+
+        def work(progress: ProgressCallback) -> dict:
+            try:
+                return advance(progress)
+            finally:
+                untold_matches.discard(match_id)
+
+        def advance(progress: ProgressCallback) -> dict:
+            while True:
+                while analysing():
+                    progress(0, "En pausa: hay un partido analizándose")
+                    check()
+                    stopping.wait(2)
+                check()
+                if untold():
+                    command = worker.teller(folder.parent, config)
+                    with suppress(worker.Postponed):
+                        worker.run(command, check, analysing, progress, message="Siguiendo la bola")
+                    continue
+                if not full:
+                    return {}
+                if untold_matches - {match_id}:
+                    return later()
+                left = scenes_pending(match_id, folder, wanted)
+                rackets = loose_rackets(folder)
+                if left == [] and not rackets:
+                    return {}
+                match = store.get_match(match_id)
+                started_gaps = match.scenes_gaps if match else True
+                running_gaps = bool(left and any(n >= scenes_mod.GAP for n in left))
+
+                def pause_or_changed(
+                    expected: bool = started_gaps, has_gaps: bool = running_gaps
+                ) -> bool:
+                    if urgent():
+                        return True
+                    current = store.get_match(match_id)
+                    if not current or current.scenes_gaps == expected:
+                        return False
+                    return has_gaps and not current.scenes_gaps
+
+                try:
+                    if left is None:
+                        command = worker.planner(folder, config)
+                    elif left:
+                        command = worker.bodies(body_model, folder, left)
+                    else:
+                        command = worker.rackets(body_model, racket_model, folder, rackets)
+                    worker.run(command, check, pause_or_changed, progress)
+                except worker.Postponed:
+                    continue
+
+        with analysis_lock:
+            job_id, made_for = build_jobs.get(match_id, ("", ""))
+            job = builds.get(job_id)
+            if job and made_for == wanted and job.status in ("queued", "running"):
+                return job
+            if untold():
+                untold_matches.add(match_id)
+            job = builds.submit("scenes", work, "En cola")
+            build_jobs[match_id] = (job.job_id, wanted)
+            return job
+
+    # --- health / jobs -----------------------------------------------------------------
+
+    @app.get("/api/health", response_model=HealthResponse)
+    def health() -> HealthResponse:
+        gpu, name = _gpu_info()
+        return HealthResponse(
+            gpu_available=gpu, gpu_name=name, person_detector=person_detector.available
+        )
+
+    @app.get("/api/jobs/{job_id}", response_model=JobStatus)
+    def get_job(job_id: str) -> JobStatus:
+        job = jobs.get(job_id) or analyses.get(job_id)
+        if not job:
+            raise HTTPException(404, "Trabajo no encontrado")
+        return job
+
+    # --- sources -----------------------------------------------------------------------
+
+    @app.get("/api/sources", response_model=list[SourceVideo])
+    def list_sources() -> list[SourceVideo]:
+        return store.list_sources()
+
+    @app.post("/api/sources", response_model=CreateSourceResponse, status_code=201)
+    def create_source(req: CreateSourceRequest) -> CreateSourceResponse:
+        value = req.url.strip()
+        source_id = uuid.uuid4().hex[:10]
+        if ingest.is_youtube_url(value):
+            source = SourceVideo(
+                id=source_id, kind="youtube", url=value, title=value, duration_sec=0
+            )
+        else:
+            local = Path(value).expanduser()
+            if not local.is_file():
+                raise HTTPException(400, "Ni URL de YouTube ni fichero local existente")
+            source = SourceVideo(
+                id=source_id,
+                kind="local",
+                url=str(local.resolve()),
+                title=local.name,
+                duration_sec=0,
+            )
+        store.upsert_source(source)
+        job = jobs.submit("import", lambda p: _import_source(store, source_id, req.proxy_height, p))
+        return CreateSourceResponse(source=source, job=job)
+
+    @app.post("/api/upload", status_code=201)
+    async def upload(request: Request, name: str = Query(max_length=255)) -> CreateSourceResponse:
+        if request.headers.get("content-type") != "application/octet-stream":
+            raise HTTPException(415, "Envía un archivo de vídeo")
+        suffix = Path(name).suffix.lower()
+        if suffix not in {".mp4", ".mov", ".webm", ".m4v"}:
+            raise HTTPException(415, "Elige un vídeo MP4, MOV, M4V o WebM")
+        sid = uuid.uuid4().hex[:10]
+        target = store.source_dir(sid) / ("original" + suffix)
+        size = 0
+        try:
+            with target.open("xb") as out:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > 8 * 1024**3:
+                        raise HTTPException(413, "El vídeo supera 8 GB")
+                    out.write(chunk)
+            if not size:
+                raise HTTPException(422, "Vídeo vacío")
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+        source = SourceVideo(
+            id=sid, kind="local", url=str(target), title=Path(name).name, duration_sec=0
+        )
+        store.upsert_source(source)
+        job = jobs.submit("import", lambda p: _import_source(store, sid, 360, p))
+        return CreateSourceResponse(source=source, job=job)
+
+    @app.get("/api/sources/{source_id}", response_model=SourceVideo)
+    def get_source(source_id: str) -> SourceVideo:
+        return get_source_or_404(source_id)
+
+    @app.delete("/api/sources/{source_id}", status_code=204)
+    def delete_source(source_id: str) -> Response:
+        if not store.delete_source(source_id):
+            raise HTTPException(404, "Vídeo fuente no encontrado")
+        return Response(status_code=204)
+
+    @app.get("/api/sources/{source_id}/proxy")
+    def source_proxy(source_id: str) -> FileResponse:
+        return FileResponse(ready_proxy(source_id), media_type="video/mp4")
+
+    @app.get("/api/sources/{source_id}/frame")
+    def source_frame(
+        source_id: str,
+        t: Annotated[float, Query(ge=0)] = 0.0,
+        w: Annotated[int | None, Query(ge=64, le=3840)] = None,
+    ) -> Response:
+        return frame_response(ready_proxy(source_id), t, w)
+
+    @app.get("/api/sources/{source_id}/people", response_model=list[DetectedPerson])
+    def source_people(
+        source_id: str, t: Annotated[float, Query(ge=0)] = 0.0
+    ) -> list[DetectedPerson]:
+        """People detected on a proxy frame, so the user can click the player instead of drawing."""
+        if not person_detector.available:
+            return []
+        frame, _ = read_frame(ready_proxy(source_id), t)
+        h, w = frame.shape[:2]
+        people = [
+            DetectedPerson(bbox=BBox.from_px(box, w, h), confidence=conf)
+            for box, conf in person_detector.detect_scored(frame)
+        ]
+        return sorted(people, key=lambda p: -p.confidence)
+
+    @app.post("/api/sources/{source_id}/find-player", response_model=JobStatus, status_code=202)
+    def find_player(source_id: str, req: FindPlayerRequest) -> JobStatus:
+        ready_proxy(source_id)
+
+        def mark(src: SourceVideo) -> None:
+            src.player_references = list(req.references)
+            src.player_handedness = req.handedness
+
+        store.update_source(source_id, mark)
+        return jobs.submit(
+            "find-player", lambda p: _find_player(store, person_detector, source_id, req, p)
+        )
+
+    @app.get("/api/sources/{source_id}/scan", response_model=ScanResult)
+    def get_scan(source_id: str) -> ScanResult:
+        get_source_or_404(source_id)
+        path = store.source_scan_path(source_id)
+        if not path.exists():
+            raise HTTPException(404, "Todavía no se ha buscado al jugador en este vídeo")
+        return ScanResult.model_validate_json(path.read_text(encoding="utf-8"))
+
+    @app.post("/api/sources/{source_id}/segments/recompute", response_model=SourceVideo)
+    def recompute_segments(source_id: str, req: RecomputeSegmentsRequest) -> SourceVideo:
+        scan = get_scan(source_id)
+        src = get_source_or_404(source_id)
+        segments = _segments_from_scan(
+            scan, src, req.similarity_threshold, req.merge_gap_sec, req.min_segment_sec
+        )
+        # Keep intervals the user already turned into matches.
+        kept = [s for s in src.detected_segments if s.match_id]
+
+        def apply(s: SourceVideo) -> None:
+            s.detected_segments = kept + segments
+            s.scan_params = (s.scan_params or {}) | req.model_dump()
+
+        return store.update_source(source_id, apply)  # type: ignore[return-value]
+
+    @app.put("/api/sources/{source_id}/segments", response_model=SourceVideo)
+    def update_segments(source_id: str, req: UpdateSegmentsRequest) -> SourceVideo:
+        src = get_source_or_404(source_id)
+        for seg in req.segments:
+            if src.duration_sec and seg.end_sec > src.duration_sec + 1:
+                raise HTTPException(422, f"El tramo {seg.id} termina después del final del vídeo")
+
+        def apply(s: SourceVideo) -> None:
+            s.detected_segments = sorted(req.segments, key=lambda x: x.start_sec)
+
+        return store.update_source(source_id, apply)  # type: ignore[return-value]
+
+    # --- matches -----------------------------------------------------------------------
+
+    @app.get("/api/matches", response_model=list[MatchSegment])
+    def list_matches(source_id: str | None = None) -> list[MatchSegment]:
+        items = store.list_matches()
+        return [m for m in items if source_id is None or m.source_id == source_id]
+
+    @app.post("/api/matches", response_model=ExtractMatchResponse, status_code=201)
+    def extract_match(req: ExtractMatchRequest) -> ExtractMatchResponse:
+        src = get_source_or_404(req.source_id)
+        if src.duration_sec and req.end_sec > src.duration_sec + 1:
+            raise HTTPException(422, "El tramo termina después del final del vídeo")
+        match = MatchSegment(
+            id=uuid.uuid4().hex[:10],
+            source_id=src.id,
+            segment_id=req.segment_id,
+            name=req.name,
+            start_sec=req.start_sec,
+            end_sec=min(req.end_sec, src.duration_sec) if src.duration_sec else req.end_sec,
+            duration_sec=req.end_sec - req.start_sec,
+            max_height=req.max_height,
+            handedness=req.handedness,
+            scenes_gaps=req.scenes_gaps,
+            player_reference=req.player_reference,
+        )
+        store.upsert_match(match)
+        if req.segment_id:
+
+            def link(s: SourceVideo) -> None:
+                for seg in s.detected_segments:
+                    if seg.id == req.segment_id:
+                        seg.match_id = match.id
+                        seg.review = "accepted"
+
+            store.update_source(src.id, link)
+        job = jobs.submit("extract", lambda p: _extract_match(store, match.id, req.precise_cuts, p))
+        return ExtractMatchResponse(match=match, job=job)
+
+    @app.get("/api/matches/{match_id}", response_model=MatchSegment)
+    def get_match(match_id: str) -> MatchSegment:
+        return get_match_or_404(match_id)
+
+    @app.patch("/api/matches/{match_id}", response_model=MatchSegment)
+    def rename_match(match_id: str, req: RenameMatchRequest) -> MatchSegment:
+        before = get_match_or_404(match_id)
+
+        def update(match: MatchSegment) -> None:
+            if req.name is not None:
+                match.name = req.name
+            if req.scenes_gaps is not None:
+                match.scenes_gaps = req.scenes_gaps
+
+        updated = store.update_match(match_id, update) or get_match_or_404(match_id)
+        if (
+            req.scenes_gaps is not None
+            and req.scenes_gaps != before.scenes_gaps
+            and updated.status == "ready"
+            and updated.calibration
+        ):
+            start_scenes(match_id)
+        return updated
+
+    @app.delete("/api/matches/{match_id}", status_code=204)
+    def delete_match(match_id: str) -> Response:
+        match = get_match_or_404(match_id)
+        store.delete_match(match_id)
+        with report_lock:
+            report_cache.pop(match_id, None)
+
+        def unlink(s: SourceVideo) -> None:
+            for seg in s.detected_segments:
+                if seg.match_id == match_id:
+                    seg.match_id = None
+
+        store.update_source(match.source_id, unlink)
+        return Response(status_code=204)
+
+    @app.get("/api/matches/{match_id}/video")
+    def match_video(match_id: str) -> FileResponse:
+        return FileResponse(ready_match_video(match_id), media_type="video/mp4")
+
+    @app.get("/api/matches/{match_id}/frame")
+    def match_frame(
+        match_id: str,
+        t: Annotated[float, Query(ge=0)] = 0.0,
+        w: Annotated[int | None, Query(ge=64, le=3840)] = None,
+    ) -> Response:
+        return frame_response(ready_match_video(match_id), t, w)
+
+    @app.get("/api/matches/{match_id}/table")
+    def find_table(match_id: str) -> dict:
+        """Where the table seems to be, or nothing if it has to be marked by hand."""
+        from tt_data.pipeline import table
+
+        path = ready_match_video(match_id)
+        kept = path.with_name("table.json")
+        with table_lock:
+            if kept.is_file():
+                return json.loads(kept.read_text(encoding="utf-8"))
+            try:
+                found = table.search(path, table.looker(table_model))
+            except table.Unavailable:
+                return dict(found=None)
+            kept.write_text(json.dumps(dict(found=found)), encoding="utf-8")
+        return dict(found=found)
+
+    @app.put("/api/matches/{match_id}/calibration", response_model=CalibrationResult)
+    def save_calibration(match_id: str, cfg: CalibrationConfig) -> CalibrationResult:
+        match = get_match_or_404(match_id)
+        width, height = match.width or 1920, match.height or 1080
+        result = _calibration_result(cfg, width, height)
+        ordered = [Point2D(x=p.x, y=p.y) for p in result.table_corners_ordered]
+        store.set_match_calibration(match_id, cfg.model_copy(update={"table_corners": ordered}))
+        if match.status == "ready":
+            start_analysis(match_id)
+        return result
+
+    @app.post("/api/matches/{match_id}/calibration/preview")
+    def calibration_preview(
+        match_id: str,
+        cfg: Annotated[CalibrationConfig, Body()],
+        kind: Literal["table", "overlay", "scoreboard"] = "table",
+    ) -> Response:
+        path = ready_match_video(match_id)
+        frame, _ = read_frame(path, cfg.frame_time_sec)
+        h, w = frame.shape[:2]
+        try:
+            if kind == "scoreboard":
+                if not cfg.scoreboard_corners:
+                    raise ValueError("Faltan las esquinas del marcador")
+                img = calib_mod.rectify_quad(frame, [(p.x, p.y) for p in cfg.scoreboard_corners])
+            else:
+                corners = calib_mod.clockwise_from_first([(p.x, p.y) for p in cfg.table_corners])
+                cal = calib_mod.TableCalibration.from_corners(corners, w, h)
+                img = (
+                    calib_mod.rectify_table(frame, cal)
+                    if kind == "table"
+                    else calib_mod.overlay_table(frame, cal)
+                )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return Response(encode_jpeg(img, max_width=1280), media_type=JPEG)
+
+    @app.post("/api/matches/{match_id}/scoreboard")
+    def scoreboard(match_id: str) -> list[dict]:
+        from tt_data.pipeline.scoreboard import scan
+
+        path = ready_match_video(match_id)
+        cfg = get_match_or_404(match_id).calibration
+        if not cfg or not cfg.scoreboard_corners:
+            raise HTTPException(422, "Calibra primero el marcador")
+        if data := stored_analysis(match_id):
+            return data["scores"]
+        try:
+            return scan(path, [(p.x, p.y) for p in cfg.scoreboard_corners])
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/matches/{match_id}/bounces")
+    def bounces(match_id: str, start: float = Query(0, ge=0)) -> list[dict]:
+        from tt_data.pipeline import playback, pose
+
+        path = ready_match_video(match_id)
+        match = get_match_or_404(match_id)
+        if not match.calibration or start >= match.duration_sec:
+            raise HTTPException(422, "Calibra la mesa y selecciona un instante del vídeo")
+        if data := stored_analysis(match_id):
+            return [b for b in data["bounces"] if start <= b["time"] < start + 30]
+        corners = [(p.x, p.y) for p in match.calibration.table_corners]
+        try:
+            weights = settings.data_dir / "weights"
+            events, learned = playback.track_ball(
+                path, corners, start, start + 30, weights / "utt-wasb.pt2"
+            )
+            if learned:
+                return events
+            skeletons = []
+            for event in events:
+                if not event.get("estimated"):
+                    try:
+                        image, _ = read_frame(path, event["time"])
+                        people = [p["joints"] for p in pose.estimate(image, weights, True)]
+                    except (ImportError, OSError, RuntimeError):
+                        return events
+                    skeletons.append(dict(time=event["time"], people=people))
+            return playback.filter_events(events, skeletons)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/matches/{match_id}/pose")
+    def pose(match_id: str, t: float = Query(ge=0)) -> list[dict]:
+        from tt_data.pipeline.pose import estimate
+
+        path = ready_match_video(match_id)
+        match = get_match_or_404(match_id)
+        if t >= match.duration_sec:
+            raise HTTPException(422, "Instante fuera del partido")
+        image, _ = read_frame(path, t)
+        hand = match.calibration.player_handedness if match.calibration else match.handedness
+        try:
+            return estimate(image, settings.data_dir / "weights", hand == "right")
+        except (ImportError, OSError, RuntimeError) as exc:
+            raise HTTPException(
+                503, "Pose no disponible. Comprueba el extra gpu y los pesos de YOLO."
+            ) from exc
+
+    @app.post("/api/matches/{match_id}/analysis")
+    def analyse(match_id: str) -> dict:
+        """Start the analysis if needed. ``job`` is null once it is ready to watch.
+
+        Of the rallies, only those that are points: they are used to jump from one to the next.
+        """
+        job = start_analysis(match_id)
+        data = None if job else stored_analysis(match_id)
+        if not data:
+            return {"job": job, "rallies": []}
+        start_scenes(match_id)
+        others = not_points(match_id)
+        return {
+            "job": None,
+            "rallies": [r for i, r in enumerate(data["rallies"]) if i not in others],
+        }
+
+    @app.get("/api/matches/{match_id}/strokes")
+    def strokes(match_id: str) -> list[dict]:
+        from tt_data.pipeline import analysis
+
+        data = stored_analysis(match_id)
+        if not data:
+            raise HTTPException(409, "El partido todavía se está analizando")
+        return analysis.labelled(data, analysis_input(match_id)[1])
+
+    @app.put("/api/matches/{match_id}/strokes/label", status_code=204)
+    def label_stroke(match_id: str, label: StrokeLabel) -> Response:
+        from tt_data.pipeline import analysis
+
+        with labels_lock:
+            analysis.save_label(analysis_input(match_id)[1], label.model_dump())
+        with report_lock:
+            report_cache.pop(match_id, None)
+        return Response(status_code=204)
+
+    @app.delete("/api/matches/{match_id}/strokes/label", status_code=204)
+    def unlabel_stroke(match_id: str, t: float = Query(ge=0)) -> Response:
+        from tt_data.pipeline import analysis
+
+        with labels_lock:
+            analysis.delete_label(analysis_input(match_id)[1], t)
+        with report_lock:
+            report_cache.pop(match_id, None)
+        return Response(status_code=204)
+
+    def _file_stamp(path: Path) -> tuple[int, int] | None:
+        try:
+            st = path.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def report_of(match_id: str) -> dict:
+        from tt_data.pipeline import analysis, report, story
+
+        data = stored_analysis(match_id)
+        if not data:
+            raise HTTPException(409, "El partido todavía se está analizando")
+        dest = analysis_input(match_id)[1]
+        left = board_left(match_id)
+        folder, config = scenes_input(match_id)
+        story_path = folder.parent / "story.json"
+        stamp = (
+            data.get("signature"),
+            config["story"],
+            left,
+            _file_stamp(dest),
+            _file_stamp(dest.with_name("strokes.json")),
+            _file_stamp(story_path),
+            _file_stamp(dest.with_name("labels.json")),
+            _file_stamp(dest.with_name("points.json")),
+        )
+        with report_lock:
+            cached = report_cache.get(match_id)
+        if cached and cached[0] == stamp:
+            made = cached[1]
+            has_story = stamp[5] is not None and made["shots"] is not None
+        else:
+            points = analysis.read_points(dest, left)
+            told = story.read(folder.parent, config["story"])
+            made = report.build(data, analysis.labelled(data, dest), points, told)
+            has_story = told is not None
+            with report_lock:
+                if len(report_cache) >= 16 and match_id not in report_cache:
+                    report_cache.pop(next(iter(report_cache)))
+                report_cache[match_id] = (stamp, made)
+        with analysis_lock:
+            job = builds.get(build_jobs.get(match_id, ("", ""))[0])
+        busy = not has_story and job and job.status in ("queued", "running")
+        return made | dict(following=job.progress if busy else None)
+
+    def board_left(match_id: str) -> str:
+        return get_match_or_404(match_id).calibration.scoreboard_left_side
+
+    @app.get("/api/matches/{match_id}/report")
+    def get_report(match_id: str) -> dict:
+        return report_of(match_id)
+
+    @app.put("/api/matches/{match_id}/report/winner")
+    def set_winner(match_id: str, body: RallyWinner) -> dict:
+        from tt_data.pipeline import analysis
+
+        dest = analysis_input(match_id)[1]
+        with labels_lock:
+            analysis.save_winner(dest, board_left(match_id), body.time, body.winner)
+        with report_lock:
+            report_cache.pop(match_id, None)
+        return report_of(match_id)
+
+    @app.put("/api/matches/{match_id}/report/side")
+    def set_side(match_id: str, body: ScoreboardSide) -> dict:
+        from tt_data.pipeline import analysis
+
+        dest = analysis_input(match_id)[1]
+        with labels_lock:
+            analysis.save_left(dest, body.left)
+        with report_lock:
+            report_cache.pop(match_id, None)
+        return report_of(match_id)
+
+    @app.get("/api/matches/{match_id}/scenes")
+    def scenes(match_id: str) -> dict:
+        """Rallies in 3D, the ones still to come and why the rest are not possible."""
+        from tt_data.pipeline import scenes as scenes_mod
+
+        nothing = dict(rallies=[], gaps=[], spins=[], ready=[], pending=0, state="none")
+        given = scenes_input(match_id)
+        if not given:
+            return nothing
+        folder, config = given
+        index = scenes_mod.read(folder, config["signature"])
+        with analysis_lock:
+            job = builds.get(build_jobs.get(match_id, ("", ""))[0])
+        busy = bool(job and job.status in ("queued", "running"))
+        state = "working" if busy else "failed" if job and job.status == "failed" else "done"
+        if index is None:
+            installed = (body_model / "ready").exists()
+            return nothing | dict(state="missing" if not installed else state if job else "none")
+        others = not_points(match_id)
+        include_gaps = get_match_or_404(match_id).scenes_gaps
+        left = scenes_mod.pending(folder, index, others, include_gaps=include_gaps)
+        ready = sorted(scenes_mod.finished(folder))
+        rallies = [r | dict(point=r["rally"] not in others) for r in index["rallies"]]
+        return dict(
+            rallies=rallies,
+            gaps=index["gaps"],
+            spins=index.get("spins", {}).get("strokes", []),
+            ready=ready,
+            pending=len(left),
+            state=state,
+        )
+
+    def scene_file(match_id: str, name: str) -> FileResponse:
+        file = analysis_input(match_id)[1].with_name("scenes") / f"{name}.json"
+        if not file.is_file():
+            raise HTTPException(404, "Esa jugada no está en 3D")
+        return FileResponse(file, media_type="application/json")
+
+    @app.get("/api/matches/{match_id}/scenes/bodies")
+    def scene_bodies(match_id: str) -> FileResponse:
+        return scene_file(match_id, "bodies")
+
+    @app.get("/api/matches/{match_id}/scenes/{rally}")
+    def scene(match_id: str, rally: int) -> FileResponse:
+        return scene_file(match_id, str(rally))
+
+    @app.get("/api/matches/{match_id}/playback")
+    def playback(match_id: str, block: int = Query(ge=0)) -> dict:
+        from tt_data.pipeline import analysis
+
+        data = stored_analysis(match_id)
+        if not data:
+            raise HTTPException(409, "El partido todavía se está analizando")
+        data = data | {"strokes": analysis.labelled(data, analysis_input(match_id)[1])}
+        return analysis.window(data, block * analysis.BLOCK)
+
+    @app.get("/api/matches/{item_id}/video/inline")
+    @app.get("/api/sources/{item_id}/proxy/inline")
+    def inline_media(request: Request, item_id: str, second: int | None = Query(None, ge=0)):
+        from tt_data.pipeline import inline
+
+        path = (
+            ready_proxy(item_id)
+            if request.url.path.startswith("/api/sources/")
+            else ready_match_video(item_id)
+        )
+        if second is None:
+            return FileResponse(inline.audio(path), media_type="audio/mp4")
+        try:
+            return Response(
+                inline.sheet(path, second),
+                media_type=JPEG,
+                headers={"Cache-Control": "private, max-age=3600"},
+            )
+        except ValueError as exc:
+            raise HTTPException(404, "Fotograma fuera del vídeo") from exc
+
+    # --- static frontend (production build) -------------------------------------------
+
+    dist = Path(__file__).resolve().parents[3] / "frontend" / "dist"
+    if dist.is_dir():
+        app.mount("/", StaticFiles(directory=dist, html=True), name="frontend")
+
+    return app
+
+
+# --- job bodies ------------------------------------------------------------------------
+
+
+def _recover_interrupted(store: Store) -> None:
+    """Jobs live in memory: anything left running by a previous process has failed."""
+    for src in store.list_sources():
+        if src.proxy_status in ("pending", "downloading"):
+
+            def fail(s: SourceVideo) -> None:
+                s.proxy_status = "failed"
+                s.error = "Importación interrumpida (reinicio del servidor)"
+
+            store.update_source(src.id, fail)
+    for match in store.list_matches():
+        if match.status == "extracting":
+
+            def fail_m(m: MatchSegment) -> None:
+                m.status = "failed"
+                m.error = "Extracción interrumpida (reinicio del servidor)"
+
+            store.update_match(match.id, fail_m)
+
+
+def _import_source(
+    store: Store, source_id: str, proxy_height: int, progress: ProgressCallback
+) -> dict:
+    src = store.get_source(source_id)
+    assert src is not None
+    proxy = store.source_proxy_path(source_id)
+    try:
+        store.update_source(source_id, lambda s: setattr(s, "proxy_status", "downloading"))
+        if src.kind == "youtube":
+            progress(0.02, "Leyendo metadatos de YouTube")
+            meta = ingest.fetch_metadata(src.url)
+
+            def apply_meta(s: SourceVideo) -> None:
+                s.url, s.video_id, s.title = meta.url, meta.video_id, meta.title
+                s.duration_sec, s.thumbnail_url = meta.duration_sec, meta.thumbnail_url
+                s.max_height, s.fps = meta.max_height, meta.fps
+
+            store.update_source(source_id, apply_meta)
+            ingest.download_proxy(src.url, proxy, height=proxy_height, progress=progress)
+        else:
+            progress(0.05, f"Generando proxy {proxy_height}p del fichero local")
+            info = ingest.probe_video(Path(src.url))
+
+            def apply_local(s: SourceVideo) -> None:
+                s.duration_sec, s.fps, s.max_height = info.duration_sec, info.fps, info.height
+
+            store.update_source(source_id, apply_local)
+            ingest.make_local_proxy(Path(src.url), proxy, height=proxy_height)
+        probe = ingest.probe_video(proxy)
+
+        def done(s: SourceVideo) -> None:
+            s.proxy_status, s.proxy_ready, s.error = "ready", True, None
+            s.proxy_width, s.proxy_height = probe.width, probe.height
+            if not s.duration_sec:
+                s.duration_sec = probe.duration_sec
+
+        store.update_source(source_id, done)
+        return {"source_id": source_id}
+    except Exception as exc:
+        error = str(exc)
+
+        def failed(s: SourceVideo) -> None:
+            s.proxy_status, s.error = "failed", error
+
+        store.update_source(source_id, failed)
+        raise
+
+
+def _segments_from_scan(
+    scan: ScanResult, src: SourceVideo, threshold: float, merge_gap: float, min_segment: float
+) -> list[PlayerSegmentCandidate]:
+    intervals = pf.build_intervals(
+        [s.t for s in scan.samples],
+        [s.score for s in scan.samples],
+        threshold=threshold,
+        merge_gap_sec=merge_gap,
+        min_segment_sec=min_segment,
+        sample_interval_sec=scan.sample_interval_sec,
+        duration_sec=src.duration_sec or None,
+    )
+    return [
+        PlayerSegmentCandidate(
+            id=uuid.uuid4().hex[:8],
+            start_sec=iv.start_sec,
+            end_sec=iv.end_sec,
+            avg_score=iv.avg_score,
+            max_score=iv.max_score,
+            sample_count=iv.sample_count,
+            thumbnail_time_sec=iv.best_time_sec,
+        )
+        for iv in intervals
+    ]
+
+
+def _find_player(
+    store: Store,
+    detector: pf.PersonDetector,
+    source_id: str,
+    req: FindPlayerRequest,
+    progress: ProgressCallback,
+) -> dict:
+    src = store.get_source(source_id)
+    assert src is not None
+    proxy = store.source_proxy_path(source_id)
+    progress(0.01, "Preparando firma visual del jugador")
+    marks = []
+    excluded = []
+    for ref in req.references:
+        frame, _ = read_frame(proxy, ref.reference_time_sec)
+        h, w = frame.shape[:2]
+        target = excluded if ref.excluded else marks
+        target.append((frame, ref.bbox.to_px(w, h)))
+    use_detector = detector if detector.available else None
+    model = pf.build_model(marks, use_detector, excluded)
+    progress(0.03, f"Firma lista ({len(model.positives)} ref., {len(model.negatives)} negativos)")
+    results = pf.scan_video(
+        iter_samples(proxy, req.sample_interval_sec),
+        model,
+        use_detector,
+        duration_sec=src.duration_sec,
+        progress=progress,
+    )
+    fh, fw = src.proxy_height or 360, src.proxy_width or 640
+    scan = ScanResult(
+        source_id=source_id,
+        sample_interval_sec=req.sample_interval_sec,
+        detector="yolo" if use_detector else "sliding-window",
+        samples=[
+            ScanSample(
+                t=round(r.time_sec, 3),
+                score=round(r.score, 4),
+                bbox=BBox.from_px(r.box, fw, fh) if r.box else None,
+            )
+            for r in results
+        ],
+    )
+    store.source_scan_path(source_id).write_text(scan.model_dump_json(), encoding="utf-8")
+    segments = _segments_from_scan(
+        scan, src, req.similarity_threshold, req.merge_gap_sec, req.min_segment_sec
+    )
+    kept = [s for s in src.detected_segments if s.match_id]
+
+    def apply(s: SourceVideo) -> None:
+        s.detected_segments = kept + segments
+        s.scan_params = req.model_dump(exclude={"references"})
+
+    store.update_source(source_id, apply)
+    return {"segments": len(segments), "samples": len(results), "detector": scan.detector}
+
+
+def _extract_match(
+    store: Store, match_id: str, precise_cuts: bool, progress: ProgressCallback
+) -> dict:
+    match = store.get_match(match_id)
+    assert match is not None
+    src = store.get_source(match.source_id)
+    assert src is not None
+    dest = store.match_video_path(match_id)
+    try:
+        if src.kind == "youtube":
+            ingest.download_section(
+                src.url,
+                dest,
+                match.start_sec,
+                match.end_sec,
+                max_height=match.max_height,
+                precise_cuts=precise_cuts,
+                progress=progress,
+            )
+        else:
+            progress(0.1, "Recortando el fichero local")
+            ingest.cut_local_section(Path(src.url), dest, match.start_sec, match.end_sec)
+        try:
+            steady.straighten(dest, progress)
+        except Exception:  # noqa: BLE001
+            logger.exception("No se pudo comprobar si la cámara se movió")
+        probe = ingest.probe_video(dest)
+
+        def done(m: MatchSegment) -> None:
+            m.status, m.error = "ready", None
+            m.width, m.height, m.fps = probe.width, probe.height, probe.fps
+            m.duration_sec = probe.duration_sec or m.duration_sec
+
+        store.update_match(match_id, done)
+        (store.match_dir(match_id) / "match.json").write_text(
+            json.dumps(
+                {"source_url": src.url, "start_sec": match.start_sec, "end_sec": match.end_sec}
+            ),
+            encoding="utf-8",
+        )
+        return {"match_id": match_id, "width": probe.width, "height": probe.height}
+    except Exception as exc:
+        error = str(exc)
+
+        def failed(m: MatchSegment) -> None:
+            m.status, m.error = "failed", error
+
+        store.update_match(match_id, failed)
+        raise
+
+
+def _calibration_result(cfg: CalibrationConfig, width: int, height: int) -> CalibrationResult:
+    try:
+        corners = calib_mod.clockwise_from_first([(p.x, p.y) for p in cfg.table_corners])
+        cal = calib_mod.TableCalibration.from_corners(corners, width, height)
+        if cfg.scoreboard_corners:
+            calib_mod.validate_quad(
+                calib_mod.norm_to_px(
+                    calib_mod.order_by_position([(p.x, p.y) for p in cfg.scoreboard_corners]),
+                    width,
+                    height,
+                )
+            )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    net = (
+        calib_mod.net_height_px(cal, [(p.x, p.y) for p in cfg.net_posts]) if cfg.net_posts else None
+    )
+    return CalibrationResult(
+        reprojection_error_px=cal.reprojection_error_px(corners),
+        net_height_px=net,
+        table_corners_ordered=[Point2D(x=x, y=y) for x, y in corners],
+    )
+
+
+app = create_app()

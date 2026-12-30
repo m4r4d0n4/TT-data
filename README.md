@@ -1,0 +1,158 @@
+# TT-data
+
+> 🇪🇸 **¿Prefieres leer esto en español?** Consulta [README.es.md](README.es.md).
+
+**Local table tennis match analysis from YouTube or local video — built for club and league players.**
+
+TT-data turns raw tripod or tournament recordings into automatic match stats, full-court bounce and miss maps, clickable rally playlists, and optional 3D replays with players and rackets. Everything runs locally on your own machine (no cloud uploads, no subscriptions).
+
+---
+
+## Features
+
+- **Long-video player finder:** Paste a multi-hour tournament YouTube stream (or drop a local video), mark yourself once or twice (and optionally exclude teammates in the same shirt), and TT-data finds your matches and cuts only those segments in 1080p.
+- **Automatic table calibration & scoreboard reading:** Detects the table corners and net automatically for 1-click confirmation (with manual zoom adjustment if needed), and reads physical flip scoreboards or on-screen overlays to track sets and point winners.
+- **Rally cutting & dead-time skip:** Separates points automatically (setting aside warm-up and dead balls without deleting them) and lets you watch matches in *"Rallies only"* mode.
+- **Ball tracking (including hidden segments):** Tracks the ball in 2D/3D, reconstructs trajectories when occluded behind a player, and projects every bounce and miss onto official ITTF table coordinates (`274 × 152.5 cm`).
+- **Actionable match insights:**
+  - **Match takeaways:** Highlights what works (serve, return, long rallies, reliable strokes) and what costs you points, with 1-click video playback of those rallies.
+  - **Full-court shot & miss map:** See every ball that lands in, hits the net, or goes wide/long from your perspective, plus which incoming opponent bounces you miss most.
+  - **Stroke breakdown & review:** Forehand, backhand, and serve counts with automatic left-handed opponent detection and quick slow-motion correction.
+- **Optional 3D replays:** Rebuilds rallies in interactive Three.js 3D (video, first-person, opponent, top, and side views) with fitted 3D bodies, rackets, and spin estimation. Includes a **Fast 3D (rallies only)** toggle that skips between-point walks to cut processing time nearly in half.
+- **Bilingual & mobile-friendly:** Built-in English and Spanish UI with inline canvas playback that works cleanly on phones as well as desktop.
+
+---
+
+## Requirements
+
+- **OS:** Linux (tested on Ubuntu/Mint with NVIDIA CUDA; macOS/Windows work with Docker CPU or the manual CPU setup).
+- **With Docker (recommended):** [Docker](https://docs.docker.com/get-docker/) + Docker Compose (and [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) for GPU acceleration).
+- **Without Docker:** Python 3.12+ with [`uv`](https://docs.astral.sh/uv/) and Node.js 18.19+ (`npm`).
+- **GPU (recommended):** NVIDIA GPU with CUDA (tested on an **RTX 3060 12 GB**).
+  - Without a GPU, video import, manual calibration, classic ball tracking, and reports still run on CPU, though slower and less accurate.
+  - System `ffmpeg` and `deno` are **not** required: `imageio-ffmpeg` and PyPI `deno` are bundled automatically.
+
+---
+
+## Quick Start (Docker — recommended)
+
+### With an NVIDIA GPU (CUDA)
+
+```bash
+git clone https://github.com/m4r4d0n4/TT-data.git
+cd TT-data
+mkdir -p data
+docker compose up -d --build
+```
+
+### Without a GPU (CPU only)
+
+```bash
+git clone https://github.com/m4r4d0n4/TT-data.git
+cd TT-data
+mkdir -p data
+docker compose -f docker-compose.cpu.yml up -d --build
+```
+
+Open **http://127.0.0.1:8000** in your browser.
+
+- The container binds to **`127.0.0.1` only** by default (the app has no built-in authentication). To change the port, data folder, or expose it on a trusted LAN: `TT_PORT=8080 TT_DATA_HOST_DIR=/path/to/data TT_BIND=0.0.0.0 docker compose up -d`
+- The container runs as a non-root user (`TT_UID=1000`, `TT_GID=1000` by default; override with `TT_UID=$(id -u) TT_GID=$(id -g) docker compose build` if yours differs). Running `mkdir -p data` first ensures `./data` stays owned by your user.
+- All videos, models, and analyses persist in `./data` (mounted at `/data`).
+- To stop: `docker compose down`
+
+<details>
+<summary>Manual local setup (without Docker)</summary>
+
+```bash
+git clone https://github.com/m4r4d0n4/TT-data.git
+cd TT-data
+
+# Backend (add --extra gpu if you have an NVIDIA GPU with CUDA)
+cd backend
+uv sync --extra gpu          # CPU-only: uv sync
+
+# Frontend (build static UI served by the backend)
+cd ../frontend
+npm install
+npm run build
+
+# Run
+cd ../backend
+uv run uvicorn tt_data.main:app --host 127.0.0.1 --port 8000
+```
+
+Open **http://127.0.0.1:8000** in your browser. All data is stored in `data/` (override with `TT_DATA_DIR=/path/to/data`).
+
+*(For frontend hot-reload during development, run `npm run dev` inside `frontend/` and open `http://localhost:5173`, which proxies `/api` to `:8000`.)*
+
+</details>
+
+---
+
+## Optional AI Models
+
+The core app runs out of the box, and installing these optional models unlocks automatic table detection, neural ball tracking, and 3D replays. Run the installers inside the running Docker container (or locally from `backend/` with `uv run`):
+
+| Feature | Model / Project | Disk | Install command (Docker) | Model License |
+|---|---|---:|---|---|
+| Player finder & pose | YOLO11 (`ultralytics`) | ~120 MB | Auto-downloaded in GPU image | AGPL-3.0 |
+| Auto table detection | [Uplifting Table Tennis](https://github.com/KieDani/UpliftingTableTennis) (HRNet) | 1.2 GB* | `docker compose exec tt-data python scripts/install_table.py` *(GPU image)* | GPL-3.0 |
+| Neural ball tracking | [Uplifting Table Tennis](https://github.com/KieDani/UpliftingTableTennis) (WASB) | 1.2 GB* | `docker compose exec tt-data python scripts/install_wasb.py` *(GPU image)* | GPL-3.0 |
+| 3D player bodies | [Multi-HMR 2](https://github.com/naver/multi-hmr2) (NAVER) | ~8 GB | `docker compose exec tt-data python scripts/install_bodies.py` | **Non-Commercial only** |
+| 3D racket refinement | [RacketVision](https://github.com/OrcustD/RacketVision) | ~520 MB | `docker compose exec tt-data python scripts/install_rackets.py` | MIT |
+
+*\* `install_table.py` and `install_wasb.py` share the same 1.2 GB weights zip — you can download it once into `./data/` and pass `/data/weights.zip` as an argument to both scripts. Without Docker, run `uv run --extra gpu python scripts/install_table.py` (or `uv run python scripts/install_bodies.py`) inside `backend/`.*
+
+---
+
+## How to Use
+
+1. **Add a match:** Click **Add a match** and paste a YouTube link (a single match or a finished multi-hour tournament live stream), drop an MP4/MOV/WebM file, or enter a local path. TT-data downloads a lightweight 360p preview first.
+2. **Choose your match(es):**
+   - **Single match video:** Click **Yes, use the whole video**.
+   - **Long tournament video:** Pause where you are visible, click **Mark me**, tap your bounding box (or draw one), and repeat once after changing ends. If a teammate wears the same shirt, mark them with **Not me**. Click **Find my matches**, review the detected segments, and click **Save match** to cut only your matches in 1080p.
+   - **Fast 3D toggle:** Keep **Fast 3D: rallies only** checked to skip animating dead time between points (almost 2× faster); you can toggle it later in **Settings → 3D**.
+3. **Confirm the table (and optional scoreboard):**
+   - TT-data proposes the 4 table corners and net automatically — click **Yes, analyse** if it lines up.
+   - Optionally mark the 4 corners of a physical flip scoreboard or TV overlay in **Settings → Table and scoreboard** so point winners and game scores are read automatically.
+4. **Explore your match:**
+   - **Overview:** Match score, key takeaways, full-court ball/miss map (tap any zone to watch those rallies), toughest incoming balls, and stroke summary/review.
+   - **Points:** Breakdown by rally length, server, last stroke, and game — tap any number to replay those points back-to-back.
+   - **3D:** Interactive 3D replay synchronized with the video (*Video*, *Your eyes*, *Opponent*, *Top*, *Side*), slow motion, and spin summary.
+   - **Desktop keyboard shortcuts** *(when the player is focused or expanded)*: `Space` / `K` play-pause, `←` / `→` ±2 s, `Shift+←` / `Shift+→` or `[` / `]` previous/next rally, `M` mute, `F` expand, `Esc` exit expanded view.
+
+---
+
+## Practical Notes & Limitations
+
+- **Camera setup:** Works best with a fixed camera behind or at an elevated corner of the table. Slight camera bumps are straightened automatically.
+- **Frame rate:** Works at 30 fps (standard YouTube/phone video), though 60 fps improves fast ball tracking. Spin estimation from flight curvature is approximate — 120+ fps helps if you care most about spin.
+- **Processing times (RTX 3060 12 GB, ~15 min match):**
+  - Base analysis (ball, bounces, pose, scoreboard, strokes) & stats: **~7–10 min** (runs first for every queued match).
+  - 3D replays: **~45–60 min** with **Fast 3D (rallies only)**, or **~1.5–2 h** including between-point walks. Runs in the background automatically.
+- **Estimates:** Occluded ball trajectories, stroke types, and winners without a visible scoreboard are estimates (~82% winner accuracy from ball alone without a scoreboard; near-complete when a scoreboard is readable). Any point winner or stroke label can be corrected in 1 tap.
+
+---
+
+## Development & Tests
+
+Architecture details are documented in [docs/DESIGN.md](docs/DESIGN.md).
+
+```bash
+# Backend lint + tests
+cd backend && uv run ruff check . && uv run pytest
+
+# Frontend typecheck + production build
+cd frontend && npm run typecheck && npm run build
+```
+
+---
+
+## License
+
+TT-data is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE).
+
+If you want to use TT-data in a proprietary or commercial product without the obligations of AGPL-3.0, please contact the author for a commercial license.
+
+Optional third-party models downloaded via `backend/scripts/` are **not** bundled in this repository and remain subject to their respective licenses (notably **Multi-HMR 2**, which is restricted to **non-commercial use only**).

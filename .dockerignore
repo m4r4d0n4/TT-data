@@ -1,0 +1,41 @@
+# Version control & local docs
+.git
+.gitignore
+
+# Local runtime data, downloaded videos & model weights (mounted as a volume)
+data/
+weights/
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.m4a
+*.wav
+*.pt
+*.pth
+*.onnx
+*.engine
+*.db
+*.sqlite*
+
+# Python caches & virtual environments
+.venv/
+backend/.venv/
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# Frontend build & node_modules
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Secrets & IDE
+.env
+.env.*
+.vscode/
+.idea/
+.DS_Store

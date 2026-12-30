@@ -1,0 +1,60 @@
+import { useEffect, useState } from "react";
+import { api, type MatchReport } from "../api/client";
+import type { MatchSegment, SourceVideo } from "../api/types";
+import { fmtTime } from "../util/time";
+import { splitTitle } from "../util/title";
+import { ImportForm } from "./ImportForm";
+
+interface Props {
+  sources: SourceVideo[];
+  matches: MatchSegment[];
+  loaded: boolean;
+  onOpen: (kind: "source" | "match", id: string) => void;
+  onCreated: (sourceId: string, jobId: string) => void;
+}
+
+function MatchCard({ match, onOpen }: { match: MatchSegment; onOpen: () => void }) {
+  const [report, setReport] = useState<MatchReport>();
+  const ready = match.status === "ready", prepared = ready && !!match.calibration;
+  useEffect(() => {
+    // Without an analysis there is no result to show yet.
+    if (prepared) api.report(match.id).then(setReport, () => undefined);
+  }, [match.id, prepared]);
+  const { name, date } = splitTitle(match.name);
+  const sets = report?.confirmed ? report.games : [];
+  const mine = sets.filter(([a, b]) => a > b).length;
+  const state = match.status === "failed" ? "No se pudo preparar" : !ready ? "Preparando…" : !prepared ? "Falta confirmar la mesa" : "";
+  return <li><button className="match-card" onClick={onOpen}>
+    <span className="thumb">{ready && <img loading="lazy" alt=""
+      src={api.matchFrameUrl(match.id, match.calibration?.frame_time_sec ?? match.duration_sec / 2, 640)}/>}</span>
+    <span className="name">{name}</span>
+    <span className="muted small">{[date, fmtTime(match.duration_sec), state].filter(Boolean).join(" · ")}</span>
+    {sets.length > 0 && <span className="result"><strong>{mine}–{sets.length - mine}</strong>{" "}
+      <span className="muted small">{sets.map(([a, b]) => `${a}–${b}`).join("  ")}</span></span>}
+  </button></li>;
+}
+
+/** First page: the matches, and how to add another one. */
+export function Library({ sources, matches, loaded, onOpen, onCreated }: Props) {
+  const [adding, setAdding] = useState(false);
+  const empty = loaded && !sources.length && !matches.length;
+  const used = new Set(matches.map(m => m.source_id));
+  const waiting = sources.filter(s => !used.has(s.id)), others = sources.filter(s => used.has(s.id));
+  const videos = (list: SourceVideo[]) => <ul className="videos">{list.map(s =>
+    <li key={s.id}><button onClick={() => onOpen("source", s.id)}>
+      <span className="name">{splitTitle(s.title).name}</span>
+      <span className="muted small">{s.proxy_ready ? fmtTime(s.duration_sec) : s.proxy_status === "failed" ? "No se pudo preparar" : "Preparando…"}</span>
+    </button></li>)}</ul>;
+  return <section className="library">
+    <header className="view-header">
+      <h1>{empty ? "Analiza tu primer partido" : "Mis partidos"}</h1>
+      {loaded && !empty && <button className={adding ? "" : "primary"} aria-expanded={adding}
+        onClick={() => setAdding(!adding)}>{adding ? "Cancelar" : "Añadir partido"}</button>}
+    </header>
+    {(adding || empty) && <ImportForm onCreated={onCreated}/>}
+    <ul className="matches">{[...matches].sort((a, b) => Number(a.status === "failed") - Number(b.status === "failed")).map(m =>
+      <MatchCard key={m.id} match={m} onOpen={() => onOpen("match", m.id)}/>)}</ul>
+    {waiting.length > 0 && <><h2>Vídeos por preparar</h2>{videos(waiting)}</>}
+    {others.length > 0 && <details><summary>Vídeos originales</summary>{videos(others)}</details>}
+  </section>;
+}
