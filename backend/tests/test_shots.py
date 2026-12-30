@@ -78,3 +78,26 @@ def test_faced_extracts_received_opponent_balls_with_spin_and_speed():
         (1, "back", 22, "back"),
         (2, "top", 44, "none"),
     ]
+
+
+def test_load_or_compute_caches_spins_and_invalidates_on_outcome_change(tmp_path, monkeypatch):
+    from tt_data.pipeline import spin
+
+    calls = []
+
+    def fake_of_story(told, data, results, width, height):
+        calls.append([r[0] for r in results])
+        kind = "top" if results[0][0] == "mine" else "back"
+        return [dict(rally=0, time=1.5, mine=False, spin=kind)]
+
+    monkeypatch.setattr(spin, "of_story", fake_of_story)
+    told = dict(signature="sig-1", camera=dict(f=1), rallies=[[]])
+    data = dict(sides=["near"])
+
+    first = spin.load_or_compute(tmp_path, told, data, [("mine", "score")], 1920, 1080)
+    second = spin.load_or_compute(tmp_path, told, data, [("mine", "score")], 1920, 1080)
+    third = spin.load_or_compute(tmp_path, told, data, [("rival", "score")], 1920, 1080)
+
+    assert first == second == [dict(rally=0, time=1.5, mine=False, spin="top")]
+    assert third == [dict(rally=0, time=1.5, mine=False, spin="back")]
+    assert calls == [["mine"], ["rival"]]

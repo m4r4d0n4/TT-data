@@ -811,7 +811,6 @@ def create_app(
             _file_stamp(dest.with_name("labels.json")),
             _file_stamp(dest.with_name("points.json")),
             _file_stamp(dest.with_name("spins.json")),
-            _file_stamp(folder / "index.json"),
         )
         with report_lock:
             cached = report_cache.get(match_id)
@@ -834,7 +833,7 @@ def create_app(
                 )
             made = report.build(data, analysis.labelled(data, dest), points, told, spins=spins)
             has_story = told is not None
-            stamp = (*stamp[:8], _file_stamp(dest.with_name("spins.json")), stamp[9])
+            stamp = (*stamp[:8], _file_stamp(dest.with_name("spins.json")))
             with report_lock:
                 if len(report_cache) >= 16 and match_id not in report_cache:
                     report_cache.pop(next(iter(report_cache)))

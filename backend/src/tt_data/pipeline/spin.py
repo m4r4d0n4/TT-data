@@ -155,25 +155,22 @@ def of_story(told, data, results, width, height):
 
 
 def load_or_compute(folder, told, data, results, width, height):
-    """Reuse stored spins from 3D scenes or ``spins.json``, computing once if missing."""
-    from . import scenes
-
+    """Load cached spins from ``spins.json``, recomputing when story or rally outcomes change."""
     folder = Path(folder)
     wanted = told.get("signature")
-    index_path = folder / "scenes" / "index.json"
-    try:
-        index = json.loads(index_path.read_text(encoding="utf-8"))
-        if (
-            index.get("signature") == scenes.signature(wanted)
-            and index.get("spins", {}).get("version") == VERSION
-        ):
-            return index["spins"]["strokes"]
-    except (OSError, ValueError):
-        pass
+    sides = data.get("sides", ())
+    outcomes = [
+        report.end_of(results[i][0], sides[i]) if results[i][0] != "none" else None
+        for i in range(min(len(told.get("rallies", ())), len(results), len(sides)))
+    ]
     spins_path = folder / "spins.json"
     try:
         saved = json.loads(spins_path.read_text(encoding="utf-8"))
-        if saved.get("version") == VERSION and saved.get("story") == wanted:
+        if (
+            saved.get("version") == VERSION
+            and saved.get("story") == wanted
+            and saved.get("outcomes") == outcomes
+        ):
             return saved["strokes"]
     except (OSError, ValueError):
         pass
@@ -181,7 +178,7 @@ def load_or_compute(folder, told, data, results, width, height):
     if told.get("camera") and folder.is_dir():
         tmp = spins_path.with_name(uuid.uuid4().hex + ".tmp")
         try:
-            payload = dict(version=VERSION, story=wanted, strokes=found)
+            payload = dict(version=VERSION, story=wanted, outcomes=outcomes, strokes=found)
             tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
             tmp.replace(spins_path)
         finally:
