@@ -164,6 +164,55 @@ export interface MatchEvolutionStats {
 export interface BallTrends {
   matches: { id: string; name: string; balls: FacedBall[]; stats?: MatchEvolutionStats }[];
 }
+export interface OpeningBucket {
+  n: number;
+  won: number;
+  won_rallies: number[];
+  lost_rallies: number[];
+  errors?: number;
+  error_rallies?: number[];
+}
+export interface OpeningEventCount {
+  n: number;
+  rallies: number[];
+}
+export interface MatchOpening {
+  has_shots: boolean;
+  serve: OpeningBucket & {
+    direct_won: OpeningEventCount;
+    faults: OpeningEventCount;
+    by_depth: Record<"short" | "long", OpeningBucket>;
+    by_col: Record<"left" | "center" | "right", OpeningBucket>;
+    by_spin: Record<"back" | "top", OpeningBucket>;
+    spin_coverage: number;
+  };
+  receive: OpeningBucket & {
+    direct_errors: OpeningEventCount;
+    vs_depth: Record<"short" | "long", OpeningBucket>;
+    vs_spin: Record<"back" | "top", OpeningBucket>;
+    return_depth: Record<"short" | "long", OpeningBucket>;
+    spin_coverage: number;
+  };
+  third: OpeningBucket & {
+    by_kind: Record<"forehand" | "backhand", OpeningBucket>;
+    by_spin: Record<"top" | "back", OpeningBucket>;
+    by_came: Record<"short" | "long", OpeningBucket>;
+    spin_coverage: number;
+  };
+}
+export interface FocusItem {
+  id: string;
+  area: "serve" | "receive" | "third" | "rally";
+  n: number;
+  losses: number;
+  won: number;
+  excess: number;
+  confidence: "high" | "hint";
+  rallies: number[];
+  meta?: { col?: "left" | "center" | "right"; row?: "short" | "mid" | "long" };
+}
+export type FocusStatus = "ok" | "balanced" | "no_score" | "few_points";
+
 export interface MatchReport {
   /** Null until the ball has been followed; then ``following`` tells how far it has got. */
   shots: Shot[] | null;
@@ -174,6 +223,10 @@ export interface MatchReport {
   games: [number, number][];
   left: "near" | "far";
   confirmed: boolean;
+  opening?: MatchOpening;
+  focus?: FocusItem[];
+  strength?: FocusItem | null;
+  focus_status?: FocusStatus;
 }
 
 export interface Bounce { estimated?: boolean; time: number; x: number; y: number }

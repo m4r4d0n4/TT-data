@@ -567,6 +567,70 @@ body:has(.live.wide) { overflow: hidden; }
 .evo-table th, .evo-table td { padding: 8px 6px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
 .evo-table th:first-child, .evo-table td:first-child { text-align: left; white-space: normal; min-width: 140px; }
 .evo-table th { font-weight: 600; color: var(--muted); font-size: 12px; }
+
+.focus-box { display: grid; gap: 10px; margin: 14px 0 18px; }
+.focus-box h4 { margin: 0; }
+.focus-lead {
+  background: var(--panel-2);
+  border-left: 3px solid var(--rival);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 5px;
+}
+.focus-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.focus-detail { margin: 0; font-size: 15px; }
+.focus-tip { margin: 0; }
+.focus-watch { justify-self: start; margin-top: 4px; }
+.focus-hint {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--border);
+  color: var(--muted);
+  vertical-align: middle;
+}
+.focus-rest { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.focus-strength { margin-top: 2px; }
+.focus-strength button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  padding: 8px 10px;
+  background: var(--tint);
+  border: 0;
+  border-radius: 8px;
+}
+.focus-strength button > span:first-of-type { flex: 1; }
+
+.opening-summary { display: grid; gap: 8px; margin: 14px 0 18px; }
+.opening-summary h4 { margin: 0; }
+.opening-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  border-radius: 10px;
+}
+.opening-label { font-weight: 600; min-width: 96px; }
+.opening-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.opening-chips button {
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.opening-chips .good-chip { border-color: var(--me); color: var(--me); }
+.opening-chips .warn-chip { border-color: var(--rival); color: var(--rival); }
+.opening-detail .detail-chips { margin: 6px 0 12px; }
 .evo-match-btn { background: none; border: 0; padding: 0; min-height: 0; text-align: left; font-weight: 600; color: var(--text); cursor: pointer; }
 .evo-match-btn:hover { text-decoration: underline; }
 .highlights { margin: 8px 0 24px; }

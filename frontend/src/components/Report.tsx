@@ -5,6 +5,7 @@ import { useClip } from "../hooks/useClip";
 import { fmtTime } from "../util/time";
 import { BallMap, Misses } from "./Shots";
 import { Highlights } from "./Highlights";
+import { Opening } from "./Opening";
 
 const phases = [["start","Saque y resto"],["early","3.º y 4.º golpe"],["long","5 golpes o más"]] as const;
 const FEW = 10;
@@ -202,6 +203,7 @@ export function Report({id, video, detail}: { id: string; video: RefObject<HTMLM
       {figure("Cuando saca el rival", known.filter(r => r.serving === false))}
     </div>}
     {!detail && <Highlights report={report} play={open}/>}
+    {!detail && <Opening report={report} detail={false} play={open}/>}
     {!!unknown.length && <>
       <p>{known.length ? <>Se sabe quién gana <strong>{known.length}</strong> de {played.length} jugadas.</> :
         <>En este partido no se lee el marcador. Di quién gana cada jugada y saldrán los números.</>}</p>
@@ -219,6 +221,7 @@ export function Report({id, video, detail}: { id: string; video: RefObject<HTMLM
       <h4>Según quién saca</h4>
       {row("Sacas tú", known.filter(r => r.serving === true))}
       {row("Saca el rival", known.filter(r => r.serving === false))}
+      <Opening report={report} detail={true} play={open}/>
       <h4>Según tu último golpe del punto</h4>
       {(["forehand","backhand","serve"] as const).map(k => row(strokeNames[k], known.filter(r => r.last === k)))}
       {sets.length > 1 && <><h4>Por set</h4>{sets.map(s => row(`Set ${s}`, known.filter(r => r.set === s)))}</>}
