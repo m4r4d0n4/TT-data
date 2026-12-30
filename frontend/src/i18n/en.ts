@@ -208,6 +208,8 @@ export const en: Record<string, string> = {
   "No lo sé ›": "Not sure ›",
   "Ya está, no quedan más jugadas en esta lista.": "Done, no more rallies in this list.",
   "Volver a los números": "Back to the numbers",
+  "Descargar vídeo ({0})": "Download video ({0})",
+  "No se pudo descargar el vídeo.": "Could not download the video.",
   "¿Quedasteis más o menos así?": "Was the result more or less this?",
   "Tú – Rival:": "You – Opponent:",
   "Sale de leer el marcador. El último punto de cada set se deduce.": "Read from the scoreboard. The last point of each game is worked out.",
@@ -517,5 +519,9 @@ export const en: Record<string, string> = {
   "Partido no encontrado": "Match not found",
   "Vídeo fuente no encontrado": "Video not found",
   "Esa jugada no está en 3D": "That rally is not in 3D",
+  "No hay jugadas válidas para exportar": "No valid rallies to export",
+  "El recopilatorio supera los 10 minutos": "The reel is longer than 10 minutes",
+  "Ya se están preparando otros vídeos. Espera unos segundos.": "Other videos are being prepared. Wait a few seconds.",
+  "No se pudo generar el vídeo": "Could not build the video",
   "Sin título": "Untitled",
 };

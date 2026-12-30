@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type RefObject } from "react";
-import { api, strokeNames, type MatchReport, type ReportRally, type Winner } from "../api/client";
+import { ApiError, api, strokeNames, type MatchReport, type ReportRally, type Winner } from "../api/client";
 import { useClip } from "../hooks/useClip";
 import { fmtTime } from "../util/time";
 import { BallMap, Misses } from "./Shots";
@@ -72,6 +72,7 @@ export function Report({id, video, detail}: { id: string; video: RefObject<HTMLM
   const [clips, setClips] = useState<Clips>();
   const [index, setIndex] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     let timer = 0, current = true;
@@ -121,6 +122,23 @@ export function Report({id, video, detail}: { id: string; video: RefObject<HTMLM
     if (serve === undefined) return;
     if (await save(api.setWinner(id, serve, winner)) && ask) setIndex(n => n+1);
   }
+  async function exportClips() {
+    if (!clips || !report) return;
+    const segments = clips.times.flatMap(t => {
+      const item = report.rallies.find(r => r.serve === t);
+      return item ? [{ start_sec: item.start, end_sec: item.end + 0.5 }] : [];
+    });
+    if (!segments.length) return;
+    setExporting(true);
+    setError("");
+    try {
+      await api.downloadReel(id, clips.title, segments);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "No se pudo descargar el vídeo.");
+    } finally {
+      setExporting(false);
+    }
+  }
 
   if (!report) return <section className="card"><h3>Puntos</h3>
     {error ? <><p>{error}</p><button onClick={() => { setError(""); setAttempt(n => n+1); }}>Reintentar</button></> :
@@ -141,7 +159,14 @@ export function Report({id, video, detail}: { id: string; video: RefObject<HTMLM
         <button disabled={final && !ask} onClick={() => setIndex(index+1)}>{ask ? "No lo sé ›" : "Siguiente ›"}</button>
       </div>
     </> : <p>Ya está, no quedan más jugadas en esta lista.</p>}
-    <button className={rally ? "link" : "primary"} onClick={() => setClips(undefined)}>Volver a los números</button>
+    <div className="reel-actions">
+      <button className={rally ? "link" : "primary"} onClick={() => setClips(undefined)}>Volver a los números</button>
+      {!ask && clips.times.length > 0 && (
+        <button type="button" disabled={exporting} onClick={exportClips}>
+          {exporting ? "Preparando vídeo…" : `Descargar vídeo (${clips.times.length})`}
+        </button>
+      )}
+    </div>
     {error && <p className="error">{error}</p>}
   </section>;
 
