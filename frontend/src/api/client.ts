@@ -114,8 +114,22 @@ export interface FacedBall {
   rally: number; time: number; kind?: Shot["kind"]; land: [number, number];
   speed: number | null; spin: Spin | null; how: "back" | "net" | "out" | "none";
 }
+export interface MatchEvolutionStats {
+  points_won: number;
+  points_total: number;
+  serve_won: number;
+  serve_total: number;
+  return_won: number;
+  return_total: number;
+  fh_miss: number;
+  fh_total: number;
+  bh_miss: number;
+  bh_total: number;
+  avg_hits: number | null;
+  games: [number, number][];
+}
 export interface BallTrends {
-  matches: { id: string; name: string; balls: FacedBall[] }[];
+  matches: { id: string; name: string; balls: FacedBall[]; stats?: MatchEvolutionStats }[];
 }
 export interface MatchReport {
   /** Null until the ball has been followed; then ``following`` tells how far it has got. */
