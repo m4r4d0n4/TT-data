@@ -49,11 +49,11 @@ def test_timeline_tracks_points_sets_and_serving_across_sets():
     assert clips[0].pre == broadcast.ScoreState(0, 0, 0, 0, True, 1, None)
     assert clips[0].post == broadcast.ScoreState(0, 1, 0, 0, True, 1, "me")
 
-    # Rally 2 (last of set 1): 1-0 -> 1-1, rival serving
+    # Rally 2 (last of set 1): 1-0 -> 1-1, rival serving; games[0]=[11, 9] awards set 1 to me
     assert clips[1].pre == broadcast.ScoreState(0, 1, 0, 0, False, 1, None)
-    assert clips[1].post == broadcast.ScoreState(0, 1, 0, 1, False, 1, "rival")
+    assert clips[1].post == broadcast.ScoreState(1, 1, 0, 1, False, 1, "rival")
 
-    # Rally 3 (set 2): games[0] = [11, 9] -> sets_me=1, points reset 0-0 -> 0-1
+    # Rally 3 (set 2): matches post sets (1-0) cleanly without jumping, points reset 0-0 -> 0-1
     assert clips[2].pre == broadcast.ScoreState(1, 0, 0, 0, False, 2, None)
     assert clips[2].post == broadcast.ScoreState(1, 0, 0, 1, False, 2, "rival")
 

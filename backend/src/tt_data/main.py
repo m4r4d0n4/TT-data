@@ -693,6 +693,7 @@ def create_app(
             raise HTTPException(400, str(exc)) from exc
 
         dest = store.match_dir(match_id) / "export.mp4"
+        tmp_root = settings.data_dir / "tmp_reels"
         filename = broadcast.export_filename(match.name)
         player_name = req.player_name.strip() or "Tú"
         rival_name = req.rival_name.strip() or "Rival"
@@ -711,6 +712,7 @@ def create_app(
                 show_score=req.show_score,
                 progress=progress,
                 check_cancelled=check_cancelled,
+                tmp_root=tmp_root,
             )
             return meta | dict(filename=filename)
 
@@ -719,6 +721,7 @@ def create_app(
             existing = exports.get(existing_id) if existing_id else None
             if existing and existing.status in ("queued", "running"):
                 return existing
+            dest.unlink(missing_ok=True)
             job = exports.submit("export", work, "En cola para exportar el partido")
             export_jobs[match_id] = job.job_id
             return job

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ApiError, api, type ExportMatchStatus, type MatchReport } from "../api/client";
 import type { JobStatus } from "../api/types";
+import { t as translate } from "../i18n";
 import { JobBar } from "./JobBar";
 
 /** Condensed broadcast-style MP4 match exporter with live TV scorebug & serve indicator. */
@@ -9,8 +10,8 @@ export function ExportMatch({ id, report }: { id: string; report: MatchReport })
   const hasWinners = played.some(r => r.winner === "me" || r.winner === "rival");
 
   const [open, setOpen] = useState(false);
-  const [playerName, setPlayerName] = useState("Tú");
-  const [rivalName, setRivalName] = useState("Rival");
+  const [playerName, setPlayerName] = useState(() => translate("Tú"));
+  const [rivalName, setRivalName] = useState(() => translate("Rival"));
   const [showScore, setShowScore] = useState(hasWinners);
   const [status, setStatus] = useState<ExportMatchStatus | null>(null);
   const [job, setJob] = useState<JobStatus | null>(null);

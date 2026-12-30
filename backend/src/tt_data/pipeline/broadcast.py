@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import subprocess
 import tempfile
 import time
@@ -14,6 +15,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 from tt_data.pipeline.ingest import ffmpeg_exe
 from tt_data.pipeline.reel import MIN_CLIP_SEC, safe_filename
+
+logger = logging.getLogger(__name__)
 
 MAX_EXPORT_SEC = 1800.0
 PRE_PAD_SEC = 0.30
@@ -77,6 +80,20 @@ def _is_set_finished(a: int, b: int) -> bool:
     return max(a, b) >= 11 and abs(a - b) >= 2
 
 
+def _set_winner(games: list[list[int]], set_idx: int, pts_me: int, pts_rival: int) -> str | None:
+    if set_idx < len(games) and len(games[set_idx]) == 2:
+        g_me, g_rv = games[set_idx]
+        if g_me > g_rv:
+            return "me"
+        if g_rv > g_me:
+            return "rival"
+    if pts_me > pts_rival:
+        return "me"
+    if pts_rival > pts_me:
+        return "rival"
+    return None
+
+
 def timeline_of(
     report: dict,
     duration: float,
@@ -102,34 +119,15 @@ def timeline_of(
 
     clips: list[ExportClip] = []
     for idx, r in enumerate(ordered):
-        raw_start = max(0.0, float(r["start"]) - PRE_PAD_SEC)
-        raw_end = float(r["end"]) + POST_PAD_SEC
-        if duration > 0:
-            raw_end = min(raw_end, duration)
-        if idx + 1 < len(ordered):
-            next_start = max(0.0, float(ordered[idx + 1]["start"]) - PRE_PAD_SEC)
-            if raw_end > next_start:
-                raw_end = max(float(r["end"]) + 0.15, next_start)
-                if duration > 0:
-                    raw_end = min(raw_end, duration)
-        if raw_end - raw_start < MIN_CLIP_SEC:
-            continue
-
         pre_state: ScoreState | None = None
         post_state: ScoreState | None = None
         if use_score:
             r_set = r.get("set")
             if cur_set is not None and r_set is not None and r_set != cur_set:
-                # Close previous set and increment set score.
-                if set_idx < len(games) and len(games[set_idx]) == 2:
-                    g_me, g_rv = games[set_idx]
-                    if g_me > g_rv:
-                        sets_me += 1
-                    elif g_rv > g_me:
-                        sets_rival += 1
-                elif pts_me > pts_rival:
+                won_prev = _set_winner(games, set_idx, pts_me, pts_rival)
+                if won_prev == "me":
                     sets_me += 1
-                elif pts_rival > pts_me:
+                elif won_prev == "rival":
                     sets_rival += 1
                 pts_me = 0
                 pts_rival = 0
@@ -160,8 +158,9 @@ def timeline_of(
                 (next_set is not None and cur_set is not None and next_set != cur_set)
                 or (idx + 1 == len(ordered) and _is_set_finished(pts_me, pts_rival))
             )
-            post_sets_me = sets_me + (1 if set_ended and pts_me > pts_rival else 0)
-            post_sets_rv = sets_rival + (1 if set_ended and pts_rival > pts_me else 0)
+            won_now = _set_winner(games, set_idx, pts_me, pts_rival) if set_ended else None
+            post_sets_me = sets_me + (1 if won_now == "me" else 0)
+            post_sets_rv = sets_rival + (1 if won_now == "rival" else 0)
             post_state = ScoreState(
                 sets_me=post_sets_me,
                 pts_me=pts_me,
@@ -171,6 +170,16 @@ def timeline_of(
                 set_num=cur_set,
                 scored_by=winner if winner in ("me", "rival") else None,
             )
+
+        raw_start = max(0.0, float(r["start"]) - PRE_PAD_SEC)
+        raw_end = float(r["end"]) + POST_PAD_SEC
+        if duration > 0:
+            raw_end = min(raw_end, duration)
+        if idx + 1 < len(ordered):
+            next_start = max(0.0, float(ordered[idx + 1]["start"]) - PRE_PAD_SEC)
+            raw_end = min(raw_end, next_start)
+        if raw_end - raw_start < MIN_CLIP_SEC:
+            continue
 
         clip_len = raw_end - raw_start
         change_at = max(0.05, min(clip_len - 0.12, float(r["end"]) - raw_start + SCORE_DELAY_SEC))
@@ -381,7 +390,8 @@ def _run_ffmpeg(cmd: list[str], timeout_sec: float) -> None:
     if proc.returncode != 0:
         err = (proc.stderr or "").strip().splitlines()
         tail = err[-1] if err else f"exit code {proc.returncode}"
-        raise RuntimeError(f"ffmpeg failed: {tail}")
+        logger.warning("ffmpeg export failed (%s): %s", proc.returncode, tail)
+        raise RuntimeError("No se pudo generar el vídeo")
 
 
 def build_match_video(
@@ -395,17 +405,20 @@ def build_match_video(
     progress: Callable[[float, str], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
     timeout_sec: float = 600.0,
+    tmp_root: Path | None = None,
 ) -> dict:
     """Cut all real points of a match and composite a live TV scorebug into a shareable MP4."""
     _, height, duration, has_audio = _probe_video(source)
     clips = timeline_of(report, duration, show_score=show_score)
     exe = ffmpeg_exe()
     dest.parent.mkdir(parents=True, exist_ok=True)
+    work_root = tmp_root or dest.parent
+    work_root.mkdir(parents=True, exist_ok=True)
     total_sec = sum(c.end - c.start for c in clips)
     deadline = time.monotonic() + max(timeout_sec, 90.0 + total_sec * 1.5)
     margin = max(14, int(round(36 * min(2.0, max(0.55, height / 1080.0)))))
 
-    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp_str:
+    with tempfile.TemporaryDirectory(prefix="tt-export-", dir=work_root) as tmp_str:
         tmp = Path(tmp_str)
         # Render and cache unique scorebug PNG states once.
         png_cache: dict[ScoreState, Path] = {}
