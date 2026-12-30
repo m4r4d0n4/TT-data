@@ -436,5 +436,30 @@ def test_ball_trends_aggregates_received_balls_from_ready_matches(setup, monkeyp
         stats = matches[0]["stats"]
         assert stats["points_won"] == 0 and stats["points_total"] == 1
         assert stats["serve_won"] == 0 and stats["serve_total"] == 1
+        assert stats["return_won"] == 0 and stats["return_total"] == 0
         assert stats["fh_miss"] == 1 and stats["fh_total"] == 1
         assert stats["avg_hits"] == 1.0
+        assert stats["games"] == []
+
+
+def test_ball_trends_includes_points_only_match_and_skips_empty_match(setup, monkeypatch):
+    app, _ = setup
+    rally = dict(start=5, serve=6, end=8, hits=2)
+    stroke = dict(time=6.2, rally=0, mine=False, kind="serve", sure=True)
+    monkeypatch.setattr(
+        analysis.strokes, "derive", lambda *_: dict(bounces=[], strokes=[stroke], sides=["near"])
+    )
+    compute = analysis.compute
+    monkeypatch.setattr(analysis, "compute", lambda *a: compute(*a) | dict(rallies=[rally]))
+    with TestClient(app) as client:
+        ready(client)
+        # No shots/story and no known winner -> excluded from trends.
+        assert client.get("/api/trends/balls").json() == {"matches": []}
+        # Adding a winner includes the match with balls=[] and evolution stats.
+        client.put("/api/matches/m1/report/winner", json={"time": 6.0, "winner": "me"})
+        matches = client.get("/api/trends/balls").json()["matches"]
+        assert len(matches) == 1 and matches[0]["balls"] == []
+        stats = matches[0]["stats"]
+        assert stats["points_won"] == 1 and stats["points_total"] == 1
+        assert stats["return_won"] == 1 and stats["return_total"] == 1
+        assert stats["games"] == []
