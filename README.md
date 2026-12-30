@@ -104,7 +104,7 @@ The core app runs out of the box, and installing these optional models unlocks a
 | 3D racket refinement | [RacketVision](https://github.com/OrcustD/RacketVision) | ~520 MB | `docker compose exec tt-data python scripts/install_rackets.py` | MIT |
 | 3D spin (BiGRU + 2D pose) | TT-data `spin-v3` (GitHub Release) | ~0.9 MB | `docker compose exec tt-data python scripts/install_spin.py` | AGPL-3.0 |
 
-*\* `install_table.py` and `install_wasb.py` share the same 1.2 GB weights zip — you can download it once into `./data/` and pass `/data/weights.zip` as an argument to both scripts. Without Docker, run `uv run --extra gpu python scripts/install_table.py` (or `uv run python scripts/install_spin.py`) inside `backend/`. Even without `install_spin.py`, 3D bounce physics already estimates spin out of the box; installing `spin-v3` improves coverage (especially on serves), and the 2D pose model works on CPU too.*
+*\* `install_table.py` and `install_wasb.py` share the same 1.2 GB weights zip — you can download it once into `./data/` and pass `/data/weights.zip` as an argument to both scripts. Without Docker, run `uv run --extra gpu python scripts/install_table.py` (or `uv run python scripts/install_bodies.py` / `scripts/install_spin.py`) inside `backend/`. Even without `install_spin.py`, 3D bounce physics already estimates spin out of the box; installing `spin-v3` improves coverage (especially on serves), and the 2D pose model works on CPU too.*
 
 ---
 
