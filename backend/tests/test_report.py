@@ -33,6 +33,40 @@ def test_score_steps_survive_misreadings_and_new_games():
     ]
 
 
+def test_deciding_game_change_of_ends_at_five_does_not_split_the_set():
+    # At 5-4 in the 5th game players swap ends; the umpire flips 5-4 -> 4-4 -> 4-5.
+    scores = [
+        score(0, 4, 4, "initial"),
+        score(10, 5, 4),
+        score(14, 4, 4, "review"),
+        score(18, 4, 5),
+        score(45, 5, 5),
+        score(60, 11, 7),
+    ]
+    assert list(report.steps(scores)) == [
+        (0, 10, 1, 0, (5, 4)),
+        (18, 45, 1, 0, (5, 5)),
+    ]
+    # Include intermediate points up to 11-7 so last_steps/games see a single game.
+    full = [
+        score(0, 4, 4, "initial"),
+        score(10, 5, 4),
+        score(14, 4, 4, "review"),
+        score(18, 4, 5),
+        score(45, 5, 5),
+        score(60, 8, 5),
+        score(75, 10, 6),
+        score(90, 11, 7),
+    ]
+    rallies = [rally(5, 9), rally(35, 44), rally(50, 58), rally(65, 73), rally(80, 88)]
+    data = dict(rallies=rallies, sides=["far", "near", "near", "near", "near"], scores=full)
+    assert report.games(data, "near") == [[11, 7]]
+
+    # A spurious mirror reading without a real swap must not block the normal next point.
+    glitch = [score(0, 4, 4, "initial"), score(10, 5, 4), score(12, 4, 5), score(25, 6, 4)]
+    assert list(report.steps(glitch)) == [(0, 10, 1, 0, (5, 4)), (10, 25, 1, 0, (6, 4))]
+
+
 def test_each_point_goes_to_the_rally_just_before_the_change():
     scores = [score(0, 0, 0, "initial"), score(10, 1, 0), score(30, 1, 2), score(50, 2, 3)]
     rallies = [rally(1, 3), rally(6, 9), rally(15, 18), rally(24, 28), rally(40, 45)]
