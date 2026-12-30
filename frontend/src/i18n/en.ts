@@ -321,7 +321,7 @@ export const en: Record<string, string> = {
   "Cortada lenta · {0}": "Slow backspin · {0}",
   "Cortada · {0}": "Backspin · {0}",
   "Tipos de bola que más fallas en este partido:": "Ball types you miss most in this match:",
-  "Beta: efecto estimado por física 3D de vuelo y rebote (incluye saques). En un solo partido hay pocas bolas por tipo.": "Beta: spin estimated from 3D flight and bounce physics (includes serves). A single match has few balls per type.",
+  "Beta: efecto estimado por física 3D de vuelo, rebote y gesto del jugador (incluye saques). En un solo partido hay pocas bolas por tipo.": "Beta: spin estimated from 3D flight, bounce and player swing (includes serves). A single match has few balls per type.",
   "Qué bolas fallas más entre partidos": "Which balls you miss most across matches",
   "Cargando tendencias…": "Loading trends…",
   "No se pudieron cargar las tendencias.": "Could not load trends.",
@@ -334,7 +334,7 @@ export const en: Record<string, string> = {
   "Por efecto del rival": "By opponent spin",
   "Por velocidad del rival": "By opponent speed",
   "Tipos de bola que más te cuestan": "Ball types you struggle with most",
-  "Beta: efecto estimado por física 3D de vuelo y rebote (incluye saques).": "Beta: spin estimated from 3D flight and bounce physics (includes serves).",
+  "Beta: efecto estimado por física 3D de vuelo, rebote y gesto del jugador (incluye saques).": "Beta: spin estimated from 3D flight, bounce and player swing (includes serves).",
   "Sale a unos": "It leaves at about",
   "Son estimaciones a partir de una sola cámara: fíate de las tendencias, no de cada número.": "These are estimates from a single camera: trust the trends, not every number.",
   // Strokes

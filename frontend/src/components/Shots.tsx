@@ -187,7 +187,7 @@ export function Misses({report, shots, play}: { report: MatchReport; shots: Shot
         {types.combos.map(b => <Bar key={b.key} name={b.label} part={b.missed.length} all={b.all.length}
           play={() => show(b.label, b.missed)}/>)}
       </>}
-      <p className="muted small">Beta: efecto estimado por física 3D de vuelo y rebote (incluye saques). En un solo partido hay pocas bolas por tipo.</p>
+      <p className="muted small">Beta: efecto estimado por física 3D de vuelo, rebote y gesto del jugador (incluye saques). En un solo partido hay pocas bolas por tipo.</p>
     </>}
     <p className="muted small">Son estimaciones a partir de una sola cámara: fíate de las tendencias, no de cada número.</p>
   </>;

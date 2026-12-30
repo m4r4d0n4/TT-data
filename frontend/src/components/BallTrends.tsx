@@ -107,7 +107,7 @@ export function BallTrendsCard({ matchCount }: { matchCount: number }) {
               {summary.combos.map(b => <TrendRow key={b.key} name={b.label} part={b.missed.length} all={b.all.length}/>)}
             </>}
             <p className="muted small">
-              Beta: efecto estimado por física 3D de vuelo y rebote (incluye saques).
+              Beta: efecto estimado por física 3D de vuelo, rebote y gesto del jugador (incluye saques).
             </p>
           </>
         )}
