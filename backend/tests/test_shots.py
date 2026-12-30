@@ -80,24 +80,78 @@ def test_faced_extracts_received_opponent_balls_with_spin_and_speed():
     ]
 
 
-def test_load_or_compute_caches_spins_and_invalidates_on_outcome_change(tmp_path, monkeypatch):
+def test_load_or_compute_caches_per_rally_and_survives_bad_cache(tmp_path, monkeypatch):
     from tt_data.pipeline import spin
 
     calls = []
 
-    def fake_of_story(told, data, results, width, height):
-        calls.append([r[0] for r in results])
-        kind = "top" if results[0][0] == "mine" else "back"
-        return [dict(rally=0, time=1.5, mine=False, spin=kind)]
+    def fake_rally(index, stories, winner, side, ball, camera, scale):
+        calls.append((index, winner, side))
+        kind = "top" if winner == "mine" else "back"
+        return [dict(rally=index, time=1.5 + index, mine=side == "near", spin=kind)]
 
-    monkeypatch.setattr(spin, "of_story", fake_of_story)
-    told = dict(signature="sig-1", camera=dict(f=1), rallies=[[]])
-    data = dict(sides=["near"])
+    monkeypatch.setattr(spin, "_story_rally", fake_rally)
+    monkeypatch.setattr(spin.story, "camera_from", lambda cam: cam)
+    told = dict(signature="sig-1", camera=dict(f=1), rallies=[[], []])
+    data = dict(sides=["near", "near"], trail=[])
 
-    first = spin.load_or_compute(tmp_path, told, data, [("mine", "score")], 1920, 1080)
-    second = spin.load_or_compute(tmp_path, told, data, [("mine", "score")], 1920, 1080)
-    third = spin.load_or_compute(tmp_path, told, data, [("rival", "score")], 1920, 1080)
+    first = spin.load_or_compute(
+        tmp_path, told, data, [("mine", "score"), ("rival", "score")], 1920, 1080
+    )
+    second = spin.load_or_compute(
+        tmp_path, told, data, [("mine", "score"), ("rival", "score")], 1920, 1080
+    )
+    assert first == second
+    assert calls == [(0, "mine", "near"), (1, "rival", "near")]
 
-    assert first == second == [dict(rally=0, time=1.5, mine=False, spin="top")]
-    assert third == [dict(rally=0, time=1.5, mine=False, spin="back")]
-    assert calls == [["mine"], ["rival"]]
+    # Changing only rally 1 recomputes only rally 1.
+    third = spin.load_or_compute(
+        tmp_path, told, data, [("mine", "score"), ("mine", "score")], 1920, 1080
+    )
+    assert [s["spin"] for s in third] == ["top", "top"]
+    assert calls[-1:] == [(1, "mine", "near")] and len(calls) == 3
+
+    # Changing both side and winner (same end_of) still invalidates because side is in the key.
+    fourth = spin.load_or_compute(
+        tmp_path,
+        told,
+        dict(sides=["far", "near"], trail=[]),
+        [("rival", "score"), ("mine", "score")],
+        1920,
+        1080,
+    )
+    assert fourth[0]["mine"] is False and calls[-1:] == [(0, "rival", "far")]
+
+    # Corrupted spins.json falls back cleanly to recomputing.
+    (tmp_path / "spins.json").write_text("[]", encoding="utf-8")
+    calls.clear()
+    spin.load_or_compute(tmp_path, told, data, [("mine", "score"), ("rival", "score")], 1920, 1080)
+    assert len(calls) == 2
+
+
+def test_of_rally_attaches_spin_within_window_and_leaves_serve_none():
+    from tt_data.pipeline import spin
+
+    def node(event, kind, side, t, at):
+        return dict(event=event, kind=kind, side=side, time=t, at=at, guessed=False, stand=None)
+
+    nodes = [
+        node("serve", "hit", "near", 1.0, [70.0, 260.0, 15.0]),
+        node("bounce", "bounce", "near", 1.15, [70.0, 210.0, 0.0]),
+        node("bounce", "bounce", "far", 1.45, [80.0, 60.0, 0.0]),
+        node("hit", "hit", "far", 1.70, [80.0, -10.0, 15.0]),
+        node("bounce", "bounce", "near", 2.10, [60.0, 200.0, 0.0]),
+    ]
+    assert spin._is_rally_hit(nodes[0]) is False
+    assert spin._is_rally_hit(nodes[3]) is True
+    tale = dict(
+        nodes=nodes, pushes=[[0, 0, 0]] * 4, checks=["seen"] * 4, cost=1.0, errors=[], seen=[]
+    )
+    spins = [
+        dict(rally=0, time=1.0, mine=True, spin="top"),
+        dict(rally=0, time=1.73, mine=False, spin="back"),
+    ]
+    found, _ = shots.of_rally(0, {"near": tale}, [], "near", "rival", spins=spins)
+    assert len(found) == 2
+    assert found[0]["kind"] == "serve" and found[0]["spin"] is None
+    assert found[1]["mine"] is False and found[1]["spin"] == "back"

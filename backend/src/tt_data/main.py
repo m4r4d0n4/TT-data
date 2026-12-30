@@ -863,6 +863,9 @@ def create_app(
                 rep = report_of(match.id)
             except HTTPException:
                 continue
+            except Exception:  # noqa: BLE001
+                logger.warning("Skipping match %s in ball trends", match.id, exc_info=True)
+                continue
             if not rep.get("shots"):
                 continue
             balls = shots_mod.faced(rep["shots"])

@@ -133,6 +133,19 @@ def of_match(plan, camera, trail):
     ]
 
 
+def _story_rally(index, stories, winner, side, ball, camera, scale):
+    """Spin of every stroke in one rally of ``story.json``."""
+    if winner == "none":
+        return []
+    tale, _ = story.pick(stories, report.end_of(winner, side))
+    if not tale or tale["checks"].count("wrong") > 0.45 * len(tale["checks"]):
+        return []
+    return [
+        dict(rally=index, time=time, mine=hitter == side, spin=kind)
+        for time, hitter, kind in strokes_of(tale, ball, camera, scale)
+    ]
+
+
 def of_story(told, data, results, width, height):
     """Spin of every rally stroke directly from ``story.json``, without needing 3D scenes."""
     if not told or not told.get("camera") or not told.get("rallies"):
@@ -141,46 +154,74 @@ def of_story(told, data, results, width, height):
     size = np.array([1, width, height])
     ball = np.array(strokes.path_of(data.get("trail", ())), dtype=float).reshape(-1, 3) * size
     sides = data["sides"]
+    scale = width / 1920
     found = []
     for index, stories in enumerate(told["rallies"]):
-        winner = results[index][0]
-        if winner == "none":
-            continue
-        tale, _ = story.pick(stories, report.end_of(winner, sides[index]))
-        if not tale or tale["checks"].count("wrong") > 0.45 * len(tale["checks"]):
-            continue
-        for time, side, kind in strokes_of(tale, ball, camera, width / 1920):
-            found.append(dict(rally=index, time=time, mine=side == sides[index], spin=kind))
+        found.extend(
+            _story_rally(index, stories, results[index][0], sides[index], ball, camera, scale)
+        )
     return found
 
 
 def load_or_compute(folder, told, data, results, width, height):
-    """Load cached spins from ``spins.json``, recomputing when story or rally outcomes change."""
+    """Load per-rally cached spins from ``spins.json``, recomputing only changed rallies."""
+    if not told or not told.get("camera") or not told.get("rallies"):
+        return []
     folder = Path(folder)
     wanted = told.get("signature")
     sides = data.get("sides", ())
-    outcomes = [
-        report.end_of(results[i][0], sides[i]) if results[i][0] != "none" else None
-        for i in range(min(len(told.get("rallies", ())), len(results), len(sides)))
-    ]
+    count = min(len(told["rallies"]), len(results), len(sides))
     spins_path = folder / "spins.json"
+    cached = {}
     try:
         saved = json.loads(spins_path.read_text(encoding="utf-8"))
         if (
-            saved.get("version") == VERSION
+            isinstance(saved, dict)
+            and saved.get("version") == VERSION
             and saved.get("story") == wanted
-            and saved.get("outcomes") == outcomes
+            and isinstance(saved.get("rallies"), dict)
         ):
-            return saved["strokes"]
-    except (OSError, ValueError):
+            cached = saved["rallies"]
+    except (OSError, ValueError, TypeError):
         pass
-    found = of_story(told, data, results, width, height)
-    if told.get("camera") and folder.is_dir():
+
+    camera = None
+    ball = None
+    scale = width / 1920
+    updated = {}
+    found = []
+    dirty = len(cached) != count
+    for index in range(count):
+        winner, side = results[index][0], sides[index]
+        key = [report.end_of(winner, side) if winner != "none" else None, side]
+        entry = cached.get(str(index))
+        if (
+            isinstance(entry, dict)
+            and entry.get("key") == key
+            and isinstance(entry.get("strokes"), list)
+        ):
+            rally_spins = entry["strokes"]
+        else:
+            if camera is None:
+                camera = story.camera_from(told["camera"])
+                size = np.array([1, width, height])
+                raw = strokes.path_of(data.get("trail", ()))
+                ball = np.array(raw, dtype=float).reshape(-1, 3) * size
+            rally_spins = _story_rally(
+                index, told["rallies"][index], winner, side, ball, camera, scale
+            )
+            dirty = True
+        updated[str(index)] = dict(key=key, strokes=rally_spins)
+        found.extend(rally_spins)
+
+    if dirty and folder.is_dir():
         tmp = spins_path.with_name(uuid.uuid4().hex + ".tmp")
         try:
-            payload = dict(version=VERSION, story=wanted, outcomes=outcomes, strokes=found)
+            payload = dict(version=VERSION, story=wanted, rallies=updated)
             tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
             tmp.replace(spins_path)
+        except OSError:
+            pass
         finally:
             tmp.unlink(missing_ok=True)
     return found
