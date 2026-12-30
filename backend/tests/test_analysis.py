@@ -415,9 +415,10 @@ def test_ball_trends_aggregates_received_balls_from_ready_matches(setup, monkeyp
     compute = analysis.compute
     monkeypatch.setattr(analysis, "compute", lambda *a: compute(*a) | dict(rallies=[rally]))
     sample_shots = [
-        dict(rally=0, time=6.5, mine=False, land=[40.0, 100.0], speed=35, spin="top", ends="in",
-             last=False),
-        dict(rally=0, time=7.0, mine=True, land=None, speed=None, spin=None, ends="net", last=True),
+        dict(rally=0, time=6.5, mine=False, kind="forehand", land=[40.0, 100.0], speed=35,
+             spin="top", ends="in", last=False),
+        dict(rally=0, time=7.0, mine=True, kind="forehand", land=None, speed=None, spin=None,
+             ends="net", last=True),
     ]
     real_build = report_mod.build
     monkeypatch.setattr(
@@ -425,9 +426,15 @@ def test_ball_trends_aggregates_received_balls_from_ready_matches(setup, monkeyp
     )
     with TestClient(app) as client:
         ready(client)
+        client.put("/api/matches/m1/report/winner", json={"time": 6.0, "winner": "rival"})
         res = client.get("/api/trends/balls")
         assert res.status_code == 200
         matches = res.json()["matches"]
         assert len(matches) == 1 and matches[0]["id"] == "m1"
         assert matches[0]["balls"][0]["spin"] == "top"
         assert matches[0]["balls"][0]["how"] == "net"
+        stats = matches[0]["stats"]
+        assert stats["points_won"] == 0 and stats["points_total"] == 1
+        assert stats["serve_won"] == 0 and stats["serve_total"] == 1
+        assert stats["fh_miss"] == 1 and stats["fh_total"] == 1
+        assert stats["avg_hits"] == 1.0

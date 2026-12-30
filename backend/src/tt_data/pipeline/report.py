@@ -321,3 +321,60 @@ def build(data, strokes, points, told=None, spins=None):
         left=points["left"],
         confirmed=points["confirmed"],
     )
+
+
+def match_summary(rep: dict) -> dict:
+    """Compact per-match metrics for cross-match evolution tracking."""
+    rallies = rep.get("rallies") or []
+    shots = rep.get("shots") or []
+    pts_won = pts_total = 0
+    srv_won = srv_total = 0
+    ret_won = ret_total = 0
+    hits = []
+    for r in rallies:
+        w = r.get("winner")
+        if w == "none":
+            continue
+        n_strokes = r.get("strokes") or 0
+        if n_strokes > 0:
+            hits.append(n_strokes)
+        if w not in ("me", "rival"):
+            continue
+        won = w == "me"
+        pts_total += 1
+        pts_won += int(won)
+        if r.get("serving") is True:
+            srv_total += 1
+            srv_won += int(won)
+        elif r.get("serving") is False:
+            ret_total += 1
+            ret_won += int(won)
+    fh_miss = fh_total = bh_miss = bh_total = 0
+    for s in shots:
+        if not s.get("mine"):
+            continue
+        ends = s.get("ends")
+        if ends not in ("in", "net", "out"):
+            continue
+        miss = int(ends in ("net", "out"))
+        kind = s.get("kind")
+        if kind == "forehand":
+            fh_total += 1
+            fh_miss += miss
+        elif kind == "backhand":
+            bh_total += 1
+            bh_miss += miss
+    return dict(
+        points_won=pts_won,
+        points_total=pts_total,
+        serve_won=srv_won,
+        serve_total=srv_total,
+        return_won=ret_won,
+        return_total=ret_total,
+        fh_miss=fh_miss,
+        fh_total=fh_total,
+        bh_miss=bh_miss,
+        bh_total=bh_total,
+        avg_hits=round(sum(hits) / len(hits), 1) if hits else None,
+        games=list(rep.get("games") or []),
+    )
