@@ -82,10 +82,36 @@ def read_scores(path, board):
         return [], ["Marcador"]
 
 
+def _pack_people(people):
+    return [[j and [round(j[0], 4), round(j[1], 4)] for j in p["joints"]] for p in people]
+
+
 def watcher(weights, right, duration, progress, skeletons, warnings):
-    """Function to call with every frame, which notes how the players are now and then."""
+    """Batched pose sampler called during a single pass over the video.
+
+    Call ``sample.flush()`` after the video loop finishes to process any trailing batch.
+    """
     due = told = 0.0
     network = pose.choose()
+    batch_size = max(1, pose.BATCH)
+    batch_times, batch_images = [], []
+
+    def flush():
+        if not batch_images or "Postura" in warnings:
+            batch_times.clear()
+            batch_images.clear()
+            return
+        try:
+            batch_people = pose.estimate_batch(batch_images, weights, right, network)
+        except (ImportError, OSError, RuntimeError):
+            warnings.append("Postura")
+            batch_times.clear()
+            batch_images.clear()
+            return
+        for t, people in zip(batch_times, batch_people, strict=True):
+            skeletons.append(dict(time=round(t, 3), people=_pack_people(people)))
+        batch_times.clear()
+        batch_images.clear()
 
     def sample(time, image):
         nonlocal due, told
@@ -95,20 +121,12 @@ def watcher(weights, right, duration, progress, skeletons, warnings):
         if time < due or "Postura" in warnings:
             return
         due = time + POSE_EVERY
-        try:
-            people = pose.estimate(image, weights, right, network)
-        except (ImportError, OSError, RuntimeError):
-            warnings.append("Postura")
-            return
-        skeletons.append(
-            dict(
-                time=round(time, 3),
-                people=[
-                    [j and [round(j[0], 4), round(j[1], 4)] for j in p["joints"]] for p in people
-                ],
-            )
-        )
+        batch_times.append(time)
+        batch_images.append(image)
+        if len(batch_images) >= batch_size:
+            flush()
 
+    sample.flush = flush
     return sample
 
 
@@ -119,6 +137,8 @@ def pose_again(path, weights, config, duration, progress):
     capture, due = cv2.VideoCapture(str(path)), 0.0
     try:
         while capture.grab():
+            if "Postura" in warnings:
+                break
             time = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000
             if time < due:
                 continue
@@ -126,6 +146,7 @@ def pose_again(path, weights, config, duration, progress):
             ok, image = capture.retrieve()
             if ok:
                 sample(time, image)
+        sample.flush()
     finally:
         capture.release()
     return skeletons, warnings
@@ -137,11 +158,12 @@ def compute(path, weights, config, duration, progress):
     sample = watcher(weights, right, duration, progress, skeletons, warnings)
 
     with ThreadPoolExecutor(max_workers=1) as reader:
-        # The scoreboard is read on the CPU while the GPU follows the ball.
+        # The scoreboard is read on the CPU while the GPU follows the ball and batched poses.
         reading = reader.submit(read_scores, path, board)
         bounces, learned = playback.track_ball(
             path, table, 0, duration + 1, weights / "utt-wasb.pt2", sample, trail
         )
+        sample.flush()
         if not learned:
             trail = playback.filter_events(trail, skeletons)
             bounces = playback.filter_events(bounces, skeletons)

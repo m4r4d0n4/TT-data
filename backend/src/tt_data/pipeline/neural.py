@@ -1,8 +1,10 @@
 """WASB ball detector (Uplifting Table Tennis weights) and bounces from its trajectory."""
 
+from contextlib import contextmanager, suppress
 from functools import lru_cache
 from math import hypot
-from threading import Lock
+from queue import Empty, Full, Queue
+from threading import Event, Lock, Thread
 
 import cv2
 import numpy as np
@@ -13,7 +15,8 @@ from .occlusion import recover
 # Network input. A 960x576 crop of a 1080p frame keeps the scale used in training.
 SIZE = (640, 384)
 CROP = (960, 576)
-BATCH = 8
+BATCH = 16
+PREFETCH = 8
 MIN_CONFIDENCE = 0.5
 # Between points the ball is held or out of sight. One frame in PROBE is checked first and
 # only the REACH frames around a ball that travels MOVED pixels are analysed in full.
@@ -141,15 +144,85 @@ def bounces(points, run, scale):
     return sorted(kept, key=lambda f: f[1])
 
 
+@contextmanager
+def _video_frames(path, start, end, prefetch=PREFETCH):
+    """Open, decode and release ``VideoCapture`` on one worker thread to overlap CPU and GPU."""
+    sentinel = object()
+    buf: Queue = Queue(maxsize=prefetch)
+    stop = Event()
+    meta: dict[str, int] = {}
+    ready = Event()
+    err: list[BaseException] = []
+
+    def reader() -> None:
+        cap = cv2.VideoCapture(str(path))
+        try:
+            if not cap.isOpened():
+                err.append(ValueError("No se pudo abrir el vídeo"))
+                ready.set()
+                return
+            meta["w"], meta["h"] = int(cap.get(3)), int(cap.get(4))
+            cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000)
+            ready.set()
+            while not stop.is_set():
+                ok, image = cap.read()
+                time = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+                if not ok or time > end:
+                    break
+                item = (time, image)
+                while not stop.is_set():
+                    try:
+                        buf.put(item, timeout=0.1)
+                        break
+                    except Full:
+                        continue
+        except BaseException as exc:  # noqa: BLE001
+            err.append(exc)
+            ready.set()
+        finally:
+            cap.release()
+            while True:
+                try:
+                    buf.put(sentinel, timeout=0.1)
+                    break
+                except Full:
+                    if stop.is_set():
+                        with suppress(Empty):
+                            buf.get_nowait()
+
+    thread = Thread(target=reader, daemon=True)
+    thread.start()
+    ready.wait()
+    if err:
+        thread.join()
+        raise err[0]
+
+    def stream():
+        while True:
+            item = buf.get()
+            if item is sentinel:
+                break
+            yield item
+        if err:
+            raise err[0]
+
+    try:
+        yield meta["w"], meta["h"], stream()
+    finally:
+        stop.set()
+        while True:
+            try:
+                buf.get_nowait()
+            except Empty:
+                break
+        thread.join()
+
+
 def scan(path, corners, start, end, weights, sample=None, trail=None):
     """Same contract as ball.scan, using the neural detector."""
     if not weights or not weights.is_file():
         raise Unavailable("Faltan los pesos de WASB")
-    cap = cv2.VideoCapture(str(path))
-    try:
-        if not cap.isOpened():
-            raise ValueError("No se pudo abrir el vídeo")
-        w, h = int(cap.get(3)), int(cap.get(4))
+    with _video_frames(path, start, end) as (w, h, frames):
         cal = TableCalibration.from_corners(corners, w, h)
         left, top, width, height = crop_box(corners, w, h)
         zoom = width / SIZE[0]
@@ -201,12 +274,7 @@ def scan(path, corners, start, end, weights, sample=None, trail=None):
                 crops[i] = None
             released = max(released, keep)
 
-        cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000)
-        while True:
-            ok, image = cap.read()
-            time = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
-            if not ok or time > end:
-                break
+        for time, image in frames:
             if sample:
                 sample(time, image)
             crop = image[top : top + height, left : left + width]
@@ -219,8 +287,6 @@ def scan(path, corners, start, end, weights, sample=None, trail=None):
             crops.append(crop)
             flush()
         flush(last=True)
-    finally:
-        cap.release()
 
     def normal(track):
         return [(float(x / w), float(y / h)) for x, y in track]

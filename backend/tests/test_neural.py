@@ -90,3 +90,28 @@ def test_falls_back_without_weights(monkeypatch):
     monkeypatch.setattr(playback.ball, "scan", lambda *args: ["classic"])
     missing = Path("no-existe.pt2")
     assert playback.track_ball(None, (), 0, 1, missing) == (["classic"], False)
+
+
+def test_video_frames_handles_early_break_and_bad_video(tmp_path):
+    path = tmp_path / "clip.mp4"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 20, (64, 48))
+    for i in range(40):
+        writer.write(np.full((48, 64, 3), i, np.uint8))
+    writer.release()
+
+    # Early exit with tiny prefetch queue must stop & join cleanly without deadlocking.
+    seen = []
+    with neural._video_frames(path, 0, 5, prefetch=2) as (w, h, frames):
+        assert (w, h) == (64, 48)
+        for t, _ in frames:
+            seen.append(t)
+            if len(seen) == 3:
+                break
+    assert len(seen) == 3
+
+    # Unreadable video raises ValueError cleanly and joins reader thread.
+    with (
+        pytest.raises(ValueError, match="abrir"),
+        neural._video_frames(tmp_path / "missing.mp4", 0, 5),
+    ):
+        pass

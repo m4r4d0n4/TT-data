@@ -463,3 +463,30 @@ def test_ball_trends_includes_points_only_match_and_skips_empty_match(setup, mon
         assert stats["points_won"] == 1 and stats["points_total"] == 1
         assert stats["return_won"] == 1 and stats["return_total"] == 1
         assert stats["games"] == []
+
+
+def test_watcher_batches_uniform_poses_and_flushes_remainder(tmp_path, monkeypatch):
+    import numpy as np
+
+    batch_sizes = []
+    monkeypatch.setattr(analysis.pose, "BATCH", 4)
+    monkeypatch.setattr(analysis.pose, "choose", lambda: ("fake.pt", 960))
+
+    def fake_batch(images, weights, right, network):
+        batch_sizes.append(len(images))
+        return [[] for _ in images]
+
+    monkeypatch.setattr(analysis.pose, "estimate_batch", fake_batch)
+    skeletons, warnings = [], []
+    sample = analysis.watcher(tmp_path, True, 2.0, lambda _: None, skeletons, warnings)
+    img = np.zeros((48, 64, 3), dtype=np.uint8)
+    for i in range(60):  # 2.0 s @ 30 fps -> ~22 pose samples (every 0.09s)
+        sample(i / 30.0, img)
+    sample.flush()
+    assert not warnings
+    assert max(batch_sizes) == 4
+    assert sum(batch_sizes) == len(skeletons)
+    assert len(skeletons) >= 20
+    # Uniform spacing <= 0.12 s everywhere so cut.edits_of() (< 0.25 s) always works.
+    times = [s["time"] for s in skeletons]
+    assert all(b - a < 0.25 for a, b in zip(times, times[1:], strict=False))
