@@ -72,6 +72,7 @@ export function Calibrator({ match, frameTime, onSaved }: Props) {
   const [boardLeft, setBoardLeft] = useState<TableSide>(saved?.scoreboard_left_side ?? "far");
   const [playerSide, setPlayerSide] = useState<TableSide>(saved?.player_initial_side ?? "near");
   const [detectedSide, setDetectedSide] = useState<TableSide | null>(null);
+  const sideTouched = useRef(false);
   const [hand, setHand] = useState<Handedness>(saved?.player_handedness ?? match.handedness);
   const [previews, setPreviews] = useState<Record<string, string | null>>({});
   const previewsRef = useRef<Record<string, string | null>>({});
@@ -94,7 +95,7 @@ export function Calibrator({ match, frameTime, onSaved }: Props) {
         setTable(points(found.corners));
         setNet(points(found.posts));
       }
-      if (player_side === "near" || player_side === "far") {
+      if (!sideTouched.current && (player_side === "near" || player_side === "far")) {
         setPlayerSide(player_side);
         setDetectedSide(player_side);
       }
@@ -234,6 +235,7 @@ export function Calibrator({ match, frameTime, onSaved }: Props) {
             title="Cambia qué borde es el fondo lejano (útil con cámara lateral)"
             onClick={() => {
               setTable([table[1], table[2], table[3], table[0]]);
+              setDetectedSide(null);
               setResult(null);
             }}
           >
@@ -328,6 +330,7 @@ export function Calibrator({ match, frameTime, onSaved }: Props) {
             title="Pulsa para cambiar tu lado inicial"
             onClick={(e) => {
               e.stopPropagation();
+              sideTouched.current = true;
               setPlayerSide(playerSide === "near" ? "far" : "near");
             }}
           >
@@ -345,7 +348,13 @@ export function Calibrator({ match, frameTime, onSaved }: Props) {
       <div className="row">
         <label>
           Al empezar, estás{" "}
-          <select value={playerSide} onChange={(e) => setPlayerSide(e.target.value as TableSide)}>
+          <select
+            value={playerSide}
+            onChange={(e) => {
+              sideTouched.current = true;
+              setPlayerSide(e.target.value as TableSide);
+            }}
+          >
             <option value="near">cerca de la cámara</option>
             <option value="far">al fondo</option>
           </select>

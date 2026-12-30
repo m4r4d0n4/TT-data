@@ -710,13 +710,17 @@ def create_app(
                 if not m.excluded
             )
             if refs:
-                side = strokes.guess_initial_side(
-                    path,
-                    found["corners"],
-                    refs,
-                    settings.data_dir / "weights",
-                    match.duration_sec,
-                )
+                try:
+                    side = strokes.guess_initial_side(
+                        path,
+                        found["corners"],
+                        refs,
+                        settings.data_dir / "weights",
+                        match.duration_sec,
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.warning("Could not guess initial side for match %s", match_id)
+                    side = None
                 if side:
                     return dict(payload, player_side=side)
         return payload

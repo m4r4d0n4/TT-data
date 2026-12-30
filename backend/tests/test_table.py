@@ -142,3 +142,25 @@ def test_guess_initial_side_picks_far_or_near_from_references(tmp_path, monkeypa
         body = client.get("/api/matches/m1/table").json()
         assert body["player_side"] == "far"
         assert np.allclose(body["found"]["corners"], CORNERS)
+        # Excluded references must omit player_side.
+        store.upsert_source(
+            src.model_copy(
+                update=dict(
+                    player_references=[
+                        PlayerReference(
+                            excluded=True,
+                            reference_time_sec=1.0,
+                            bbox=BBox(x1=0.27, y1=0.23, x2=0.42, y2=0.58),
+                        )
+                    ]
+                )
+            )
+        )
+        assert "player_side" not in client.get("/api/matches/m1/table").json()
+        # Unexpected errors inside guess_initial_side must never break GET /table.
+        store.upsert_source(src)
+        monkeypatch.setattr(
+            strokes, "guess_initial_side", lambda *a, **kw: (_ for _ in ()).throw(ZeroDivisionError)
+        )
+        fallback = client.get("/api/matches/m1/table").json()
+        assert "player_side" not in fallback and np.allclose(fallback["found"]["corners"], CORNERS)
