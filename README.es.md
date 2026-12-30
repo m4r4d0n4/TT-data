@@ -164,6 +164,7 @@ O instálalos por separado:
   - Análisis base (bola, botes, pose, marcador, golpes) y estadísticas: **~7–10 min** (siempre se calculan antes que el 3D de cualquier otro partido).
   - Escenas 3D: **~45–60 min** con **3D rápido (solo jugadas)**, o **~1,5–2 h** incluyendo los ratos entre puntos. Se ejecuta en segundo plano.
 - **Estimaciones:** las bolas ocultas, los golpes y el ganador cuando no hay marcador visible son estimaciones (~82 % de acierto solo con la bola; prácticamente completo cuando se lee el marcador). Cualquier punto o golpe se corrige con un toque.
+- **Inicio de sesión en YouTube:** a veces YouTube pide a `yt-dlp` confirmar que has iniciado sesión. Puedes exportar tus propias cookies del navegador (`cookies.txt`, formato Netscape) y subirlas en **Añadir partido → Opciones** (se guardan solo en local con permisos `0600` en `data/youtube_cookies.txt`), o definir `TT_YTDLP_COOKIES=/ruta/cookies.txt`.
 
 ---
 

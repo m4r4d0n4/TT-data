@@ -280,6 +280,12 @@ class ReelRequest(BaseModel):
     clips: list[ReelClip] = Field(min_length=1, max_length=120)
 
 
+class YouTubeCookiesRequest(BaseModel):
+    """Netscape-format cookies.txt content supplied by the user for yt-dlp."""
+
+    content: str = Field(min_length=1, max_length=524_288)
+
+
 class ScoreboardSide(BaseModel):
     """End of the table whose player has the left number of the scoreboard."""
 

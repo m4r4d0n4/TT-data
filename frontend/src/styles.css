@@ -561,3 +561,9 @@ body:has(.live.wide) { overflow: hidden; }
 .highlights i.good { background: var(--me); }
 .highlights i.warn { background: var(--rival); }
 .brand .language { margin-left: auto; font-size: 14px; }
+.cookies-box { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); display: grid; gap: 6px; }
+.cookies-box p { margin: 0; }
+.cookie-upload { display: inline-flex; align-items: center; justify-content: center; width: fit-content;
+  min-height: 36px; padding: 4px 12px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--panel-2); cursor: pointer; font-size: 14px; }
+.cookie-upload input { display: none; }

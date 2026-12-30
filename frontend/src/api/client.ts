@@ -223,6 +223,11 @@ export interface Scenes {
   state: "none" | "missing" | "working" | "failed" | "done";
 }
 
+export interface YouTubeCookiesStatus {
+  configured: boolean;
+  source: "env" | "file" | null;
+}
+
 export const api = {
   scenes: (id: string) => request<Scenes>("GET", `/api/matches/${id}/scenes`),
   bodies: (id: string) => request<Record<"me" | "rival", Body>>("GET", `/api/matches/${id}/scenes/bodies`),
@@ -245,6 +250,10 @@ export const api = {
     request<MatchReport>("PUT", `/api/matches/${id}/report/side`, { left }),
   scoreboard: (id: string) => request<ScoreEvent[]>("POST", `/api/matches/${id}/scoreboard`),
   health: () => request<Health>("GET", "/api/health"),
+  youtubeCookies: () => request<YouTubeCookiesStatus>("GET", "/api/settings/youtube-cookies"),
+  saveYoutubeCookies: (content: string) =>
+    request<YouTubeCookiesStatus>("PUT", "/api/settings/youtube-cookies", { content }),
+  deleteYoutubeCookies: () => request<YouTubeCookiesStatus>("DELETE", "/api/settings/youtube-cookies"),
   job: (id: string) => request<JobStatus>("GET", `/api/jobs/${id}`),
 
   listSources: () => request<SourceVideo[]>("GET", "/api/sources"),

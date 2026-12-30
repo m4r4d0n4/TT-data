@@ -45,6 +45,7 @@ from tt_data.models import (
     SourceVideo,
     StrokeLabel,
     UpdateSegmentsRequest,
+    YouTubeCookiesRequest,
 )
 from tt_data.pipeline import calibration as calib_mod
 from tt_data.pipeline import ingest, steady
@@ -384,6 +385,26 @@ def create_app(
         return HealthResponse(
             gpu_available=gpu, gpu_name=name, person_detector=person_detector.available
         )
+
+    @app.get("/api/settings/youtube-cookies")
+    def get_youtube_cookies() -> dict:
+        path, source = ingest.cookies_status(settings.data_dir)
+        return dict(configured=path is not None, source=source)
+
+    @app.put("/api/settings/youtube-cookies")
+    def put_youtube_cookies(req: YouTubeCookiesRequest) -> dict:
+        try:
+            ingest.save_cookies_file(settings.data_dir, req.content)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        path, source = ingest.cookies_status(settings.data_dir)
+        return dict(configured=path is not None, source=source)
+
+    @app.delete("/api/settings/youtube-cookies")
+    def delete_youtube_cookies() -> dict:
+        ingest.delete_cookies_file(settings.data_dir)
+        path, source = ingest.cookies_status(settings.data_dir)
+        return dict(configured=path is not None, source=source)
 
     @app.get("/api/jobs/{job_id}", response_model=JobStatus)
     def get_job(job_id: str) -> JobStatus:
@@ -1055,8 +1076,9 @@ def _import_source(
     try:
         store.update_source(source_id, lambda s: setattr(s, "proxy_status", "downloading"))
         if src.kind == "youtube":
+            cookiefile, _ = ingest.cookies_status(store.settings.data_dir)
             progress(0.02, "Leyendo metadatos de YouTube")
-            meta = ingest.fetch_metadata(src.url)
+            meta = ingest.fetch_metadata(src.url, cookiefile=cookiefile)
 
             def apply_meta(s: SourceVideo) -> None:
                 s.url, s.video_id, s.title = meta.url, meta.video_id, meta.title
@@ -1064,7 +1086,13 @@ def _import_source(
                 s.max_height, s.fps = meta.max_height, meta.fps
 
             store.update_source(source_id, apply_meta)
-            ingest.download_proxy(src.url, proxy, height=proxy_height, progress=progress)
+            ingest.download_proxy(
+                src.url,
+                proxy,
+                height=proxy_height,
+                progress=progress,
+                cookiefile=cookiefile,
+            )
         else:
             progress(0.05, f"Generando proxy {proxy_height}p del fichero local")
             info = ingest.probe_video(Path(src.url))
@@ -1186,6 +1214,7 @@ def _extract_match(
     dest = store.match_video_path(match_id)
     try:
         if src.kind == "youtube":
+            cookiefile, _ = ingest.cookies_status(store.settings.data_dir)
             ingest.download_section(
                 src.url,
                 dest,
@@ -1194,6 +1223,7 @@ def _extract_match(
                 max_height=match.max_height,
                 precise_cuts=precise_cuts,
                 progress=progress,
+                cookiefile=cookiefile,
             )
         else:
             progress(0.1, "Recortando el fichero local")
