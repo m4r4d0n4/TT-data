@@ -23,10 +23,10 @@ export interface BallTypeSummary<T extends ReceivedBall> {
   combos: BallBucket<T>[];
 }
 
-const columns = ["a la izquierda", "al centro", "a la derecha"];
-const rows = ["corta", "media", "larga"];
+export const columns = ["a la izquierda", "al centro", "a la derecha"];
+export const rows = ["corta", "media", "larga"];
 
-function cellOf([x, d]: Spot) {
+export function cellOf([x, d]: Spot) {
   return [
     Math.min(2, Math.max(0, Math.floor(x / (WIDTH / 3)))),
     Math.min(2, Math.max(0, Math.floor(d / (DEPTH / 3)))),

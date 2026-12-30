@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type BallTrends } from "../api/client";
 import { analyzeBallTypes } from "../util/ballTypes";
 import { splitTitle } from "../util/title";
@@ -19,16 +19,22 @@ export function BallTrendsCard({ matchCount }: { matchCount: number }) {
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const [excluded, setExcluded] = useState<Set<string>>(() => new Set());
+  const loadedCount = useRef<number | null>(null);
+  const initialized = useRef(false);
 
   useEffect(() => {
-    if (!open || matchCount < 2) return;
+    if (!open || matchCount < 2 || loadedCount.current === matchCount) return;
     let current = true;
     setLoading(true);
     setFailed(false);
     api.ballTrends().then(res => {
       if (!current) return;
+      loadedCount.current = matchCount;
       setData(res);
-      setExcluded(old => old.size ? old : new Set(res.matches.filter(m => /^pro\b/i.test(m.name)).map(m => m.id)));
+      if (!initialized.current) {
+        initialized.current = true;
+        setExcluded(new Set(res.matches.filter(m => /^pro\b/i.test(m.name)).map(m => m.id)));
+      }
       setLoading(false);
     }, () => {
       if (!current) return;

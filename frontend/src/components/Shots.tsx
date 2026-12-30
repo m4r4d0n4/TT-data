@@ -1,17 +1,15 @@
 import { useState } from "react";
 import { Court, Cross, area, cell, project, where, BACK, DEPTH, NET_DRAWN, SIDE, WIDTH, type Spot } from "./Court";
 import { strokeNames, type MatchReport, type ReportRally, type Shot } from "../api/client";
-import { analyzeBallTypes } from "../util/ballTypes";
+import { analyzeBallTypes, cellOf, columns, rows } from "../util/ballTypes";
 
 type Play = (title: string, rallies: ReportRally[]) => void;
 
 const FEW = 4;
-const columns = ["a la izquierda","al centro","a la derecha"], rows = ["corta","media","larga"];
 // One red, from light (few missed) to dark (most of them), with the ink that reads on each step.
 const ramp = [["#fbe3dc","#14181c"],["#f5bda9","#14181c"],["#e88d70","#14181c"],["#c5502f","#fff"],["#8a2c14","#fff"]];
 
-export const cellOf = ([x, d]: Spot) => [Math.min(2, Math.max(0, Math.floor(x/(WIDTH/3)))),
-  Math.min(2, Math.max(0, Math.floor(d/(DEPTH/3))))] as const;
+export { cellOf };
 const percent = (a: number, b: number) => `${Math.round(100*a/b)} %`;
 
 function rallies(report: MatchReport, shots: Shot[]) {
