@@ -12,8 +12,9 @@ import numpy as np
 
 from . import flight, report, space, spin_v2, story, strokes
 
-# Bump when the results change so that the stored ones are made again.
-VERSION = 2
+# Bump VERSION when 3D scene spins (of_match) change; STORY_VERSION for spins.json (v2).
+VERSION = 1
+STORY_VERSION = 2
 GRAVITY = np.array([0.0, 0.0, -981.0])
 # The push of the spin, compared with the drag: lift 1 and drag 0.45 for the same speed.
 LIFT = flight.DRAG / 0.45
@@ -192,7 +193,13 @@ def _story_rally(index, stories, winner, side, ball, camera, scale, weights_path
         entries.append(entry)
 
         # Prefer bounce-anchored 3D Physics v2 / Hybrid whenever pre + post detections exist.
-        if len(pre_s) >= 2 and len(post_s) >= 2 and len(pre_s) + len(post_s) >= 5:
+        if (
+            tb - t0 >= 0.08
+            and t_next - tb >= 0.03
+            and len(pre_s) >= 2
+            and len(post_s) >= 2
+            and len(pre_s) + len(post_s) >= 5
+        ):
             start_rh = spin_v2.world_to_rh(points[i_start])
             bounce_rh = spin_v2.world_to_rh(points[i_bounce])
             flight_xy = bounce_rh[:2] - start_rh[:2]
@@ -278,13 +285,13 @@ def load_or_compute(folder, told, data, results, width, height):
     count = min(len(told["rallies"]), len(results), len(sides))
     spins_path = folder / "spins.json"
     weights_path = _weights_for(folder)
-    mode = "hybrid" if weights_path is not None else "physics"
+    mode = "hybrid" if spin_v2.has_model(weights_path) else "physics"
     cached = {}
     try:
         saved = json.loads(spins_path.read_text(encoding="utf-8"))
         if (
             isinstance(saved, dict)
-            and saved.get("version") == VERSION
+            and saved.get("version") == STORY_VERSION
             and saved.get("mode") == mode
             and saved.get("story") == wanted
             and isinstance(saved.get("rallies"), dict)
@@ -332,7 +339,7 @@ def load_or_compute(folder, told, data, results, width, height):
     if dirty and folder.is_dir():
         tmp = spins_path.with_name(uuid.uuid4().hex + ".tmp")
         try:
-            payload = dict(version=VERSION, mode=mode, story=wanted, rallies=updated)
+            payload = dict(version=STORY_VERSION, mode=mode, story=wanted, rallies=updated)
             tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
             tmp.replace(spins_path)
         except OSError:

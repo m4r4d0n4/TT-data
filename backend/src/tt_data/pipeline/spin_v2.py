@@ -35,7 +35,9 @@ MAX_REPROJ_PX = 4.0
 
 _SCALE = np.array([10, 10, 0.01, 100, 100, 100, 200, 200, 200, 0.06, 0.04], dtype=float)
 _model_lock = threading.Lock()
-_model_cache: dict[Path, tuple[tuple[int, int], object] | None] = {}
+# Single-entry bounded cache: (weights_path, (mtime_ns, size), model_or_None)
+_model_entry: tuple[Path, tuple[int, int], object | None] | None = None
+_torch_missing = False
 
 
 @dataclass(frozen=True)
@@ -349,20 +351,27 @@ def _pack_features(s: CanonicalStroke) -> np.ndarray:
 
 
 def _load_bigru(weights_path: Path):
-    """Lazily load optional SpinBiGRU checkpoint; returns None if torch or file is missing."""
+    """Lazily load optional SpinBiGRU checkpoint; caches both hits and failures (single entry)."""
+    global _model_entry, _torch_missing
+    if _torch_missing:
+        return None
     try:
         st = weights_path.stat()
     except OSError:
         return None
     stamp = (st.st_mtime_ns, st.st_size)
     with _model_lock:
-        hit = _model_cache.get(weights_path)
-        if hit is not None and hit[0] == stamp:
-            return hit[1]
+        if (
+            _model_entry is not None
+            and _model_entry[0] == weights_path
+            and _model_entry[1] == stamp
+        ):
+            return _model_entry[2]
     try:
         import torch
         import torch.nn as nn
     except ImportError:
+        _torch_missing = True
         return None
 
     class _Pool(nn.Module):
@@ -421,20 +430,25 @@ def _load_bigru(weights_path: Path):
             h, _ = self.gru(self.embed(x) * valid.unsqueeze(-1).float())
             return self.heads(self.pool(h, valid, is_post))
 
+    net = None
     try:
         blob = torch.load(weights_path, map_location="cpu", weights_only=True)
-        if not isinstance(blob, dict) or blob.get("arch") != "bigru":
-            return None
-        net = _SpinBiGRU()
-        net.load_state_dict(blob["state_dict"])
-        net.eval()
+        if isinstance(blob, dict) and blob.get("arch") == "bigru":
+            loaded = _SpinBiGRU()
+            loaded.load_state_dict(blob["state_dict"])
+            loaded.eval()
+            net = loaded
     except Exception:  # noqa: BLE001
         logger.warning("Could not load optional spin BiGRU checkpoint %s", weights_path)
-        return None
 
     with _model_lock:
-        _model_cache[weights_path] = (stamp, net)
+        _model_entry = (weights_path, stamp, net)
     return net
+
+
+def has_model(weights_path: Path | None) -> bool:
+    """Whether the optional BiGRU warm-start model is actually loaded and usable."""
+    return weights_path is not None and _load_bigru(weights_path) is not None
 
 
 def _predict_inits(
