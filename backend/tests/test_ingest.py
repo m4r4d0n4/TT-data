@@ -73,3 +73,65 @@ def test_use_full_download_policy() -> None:
     assert not ingest.use_full_download(1200, 14400, 0, precise_cuts=False)
     # Precise cuts always go through ffmpeg ranges.
     assert not ingest.use_full_download(900, 1000, 2e8, precise_cuts=True)
+
+
+SAMPLE_COOKIES = (
+    "# Netscape HTTP Cookie File\n"
+    ".youtube.com\tTRUE\t/\tTRUE\t1999999999\tSAPISID\tDUMMY_VALUE\n"
+)
+
+
+def test_cookies_validation_save_permissions_and_ydl_opts(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("TT_YTDLP_COOKIES", raising=False)
+    assert ingest.cookies_status(tmp_path) == (None, None)
+
+    saved = ingest.save_cookies_file(tmp_path, SAMPLE_COOKIES)
+    assert saved == tmp_path / "youtube_cookies.txt"
+    assert (saved.stat().st_mode & 0o777) == 0o600
+    assert ingest.cookies_status(tmp_path) == (saved, "file")
+    assert ingest._base_ydl_opts(saved)["cookiefile"] == str(saved)
+
+    # Env var takes precedence over data_dir file.
+    env_file = tmp_path / "env_cookies.txt"
+    env_file.write_text(SAMPLE_COOKIES, encoding="utf-8")
+    monkeypatch.setenv("TT_YTDLP_COOKIES", str(env_file))
+    assert ingest.cookies_status(tmp_path) == (env_file, "env")
+
+    monkeypatch.delenv("TT_YTDLP_COOKIES")
+    ingest.delete_cookies_file(tmp_path)
+    assert ingest.cookies_status(tmp_path) == (None, None)
+
+
+def test_cookies_validation_rejects_invalid_files() -> None:
+    with pytest.raises(ValueError):
+        ingest.validate_cookies_text("not a netscape cookie file")
+    with pytest.raises(ValueError):
+        ingest.validate_cookies_text(".example.com\tTRUE\t/\tTRUE\t0\tSID\t123\n")
+    with pytest.raises(ValueError):
+        ingest.validate_cookies_text(SAMPLE_COOKIES + "\x00")
+
+
+def test_youtube_cookies_api_endpoints_never_expose_secret(tmp_path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from tt_data.config import Settings
+    from tt_data.main import create_app
+
+    monkeypatch.delenv("TT_YTDLP_COOKIES", raising=False)
+    app = create_app(Settings.from_data_dir(tmp_path))
+    with TestClient(app) as client:
+        assert client.get("/api/settings/youtube-cookies").json() == {
+            "configured": False,
+            "source": None,
+        }
+        bad = client.put("/api/settings/youtube-cookies", json={"content": "hello world"})
+        assert bad.status_code == 400
+        ok = client.put("/api/settings/youtube-cookies", json={"content": SAMPLE_COOKIES})
+        assert ok.status_code == 200
+        assert ok.json() == {"configured": True, "source": "file"}
+        status = client.get("/api/settings/youtube-cookies").json()
+        assert status == {"configured": True, "source": "file"}
+        assert "DUMMY_VALUE" not in str(status)
+        cleared = client.delete("/api/settings/youtube-cookies")
+        assert cleared.status_code == 200
+        assert cleared.json() == {"configured": False, "source": None}

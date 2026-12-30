@@ -11,17 +11,97 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import av
 
 Progress = Callable[[float, str], None]
 
 _YOUTUBE_RE = re.compile(r"^https?://([a-z0-9-]+\.)?(youtube\.com|youtu\.be)/", re.IGNORECASE)
+COOKIES_FILENAME = "youtube_cookies.txt"
+MAX_COOKIES_BYTES = 512 * 1024
+_YT_COOKIE_DOMAINS = ("youtube.com", "google.com")
+
+
+def cookies_status(
+    data_dir: Path | None = None,
+) -> tuple[Path | None, Literal["env", "file", None]]:
+    """Return active Netscape cookies.txt path and its source, or (None, None)."""
+    env_path = os.environ.get("TT_YTDLP_COOKIES", "").strip()
+    if env_path:
+        candidate = Path(env_path).expanduser()
+        if candidate.is_file() and candidate.stat().st_size > 0:
+            return candidate, "env"
+    if data_dir is not None:
+        candidate = data_dir / COOKIES_FILENAME
+        if candidate.is_file() and candidate.stat().st_size > 0:
+            return candidate, "file"
+    return None, None
+
+
+def validate_cookies_text(content: str) -> str:
+    """Validate Netscape-format YouTube cookies.txt content."""
+    text = content.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    if "\x00" in text:
+        raise ValueError("El fichero no parece un cookies.txt válido de YouTube (formato Netscape)")
+    raw = text.encode("utf-8")
+    if not raw.strip() or len(raw) > MAX_COOKIES_BYTES:
+        raise ValueError("El fichero cookies.txt está vacío o supera 512 KB")
+    yt_lines = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("#") and not stripped.startswith("#HttpOnly_"):
+            continue
+        cookie_line = stripped.removeprefix("#HttpOnly_")
+        parts = cookie_line.split("\t")
+        if len(parts) != 7:
+            raise ValueError(
+                "El fichero no parece un cookies.txt válido de YouTube (formato Netscape)"
+            )
+        domain = parts[0].lstrip(".").lower()
+        if any(domain == d or domain.endswith(f".{d}") for d in _YT_COOKIE_DOMAINS):
+            yt_lines += 1
+    if yt_lines == 0:
+        raise ValueError("El fichero no contiene cookies de YouTube o Google")
+    return text if text.endswith("\n") else text + "\n"
+
+
+def save_cookies_file(data_dir: Path, content: str) -> Path:
+    """Validate and atomically write youtube_cookies.txt with 0600 permissions."""
+    cleaned = validate_cookies_text(content)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".yt-cookies-", dir=data_dir)
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(tmp_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(cleaned)
+        target = data_dir / COOKIES_FILENAME
+        os.replace(tmp_path, target)
+        return target
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def delete_cookies_file(data_dir: Path) -> None:
+    (data_dir / COOKIES_FILENAME).unlink(missing_ok=True)
+
+
+def _raise_if_yt_signin(exc: Exception) -> None:
+    msg = str(exc).lower()
+    if "sign in to confirm" in msg or "not a bot" in msg:
+        raise RuntimeError(
+            "YouTube pide iniciar sesión. Sube tu cookies.txt en Opciones "
+            "o importa el vídeo desde local."
+        ) from exc
 
 
 def _noop(_p: float, _m: str) -> None:
@@ -77,7 +157,7 @@ def _ensure_ffmpeg_on_path() -> str:
     return location
 
 
-def _base_ydl_opts() -> dict[str, Any]:
+def _base_ydl_opts(cookiefile: Path | None = None) -> dict[str, Any]:
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -88,6 +168,8 @@ def _base_ydl_opts() -> dict[str, Any]:
     deno = deno_exe()
     if deno:
         opts["js_runtimes"] = {"deno": {"path": deno}}
+    if cookiefile is not None and cookiefile.is_file():
+        opts["cookiefile"] = str(cookiefile)
     return opts
 
 
@@ -102,11 +184,15 @@ class VideoMetadata:
     fps: float | None
 
 
-def fetch_metadata(url: str) -> VideoMetadata:
+def fetch_metadata(url: str, cookiefile: Path | None = None) -> VideoMetadata:
     import yt_dlp
 
-    with yt_dlp.YoutubeDL(_base_ydl_opts()) as ydl:
-        info = ydl.extract_info(url, download=False)
+    try:
+        with yt_dlp.YoutubeDL(_base_ydl_opts(cookiefile)) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as exc:
+        _raise_if_yt_signin(exc)
+        raise
     if info is None:
         raise RuntimeError("yt-dlp no devolvió metadatos")
     if info.get("live_status") == "is_live":
@@ -163,21 +249,31 @@ def hq_format(max_height: int) -> str:
     )
 
 
-def download_proxy(url: str, dest: Path, height: int = 360, progress: Progress = _noop) -> Path:
+def download_proxy(
+    url: str,
+    dest: Path,
+    height: int = 360,
+    progress: Progress = _noop,
+    cookiefile: Path | None = None,
+) -> Path:
     """Download a light video-only proxy (default 360p) for browsing and player search."""
     import yt_dlp
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     stem = dest.stem
-    opts = _base_ydl_opts() | {
+    opts = _base_ydl_opts(cookiefile) | {
         "format": proxy_format(height),
         "outtmpl": str(dest.parent / f"{stem}.%(ext)s"),
         "merge_output_format": "mp4",
         "progress_hooks": [_progress_hook(progress, 0.05, 0.95, f"Proxy {height}p")],
         "overwrites": True,
     }
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        ydl.download([url])
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            ydl.download([url])
+    except Exception as exc:
+        _raise_if_yt_signin(exc)
+        raise
     out = _find_output(dest.parent, stem)
     if out != dest:
         out.replace(dest)
@@ -229,6 +325,7 @@ def download_section(
     max_height: int = 1080,
     precise_cuts: bool = False,
     progress: Progress = _noop,
+    cookiefile: Path | None = None,
 ) -> Path:
     """Download only ``[start_sec, end_sec]`` at up to ``max_height`` with audio.
 
@@ -244,13 +341,17 @@ def download_section(
     stem = dest.stem
     label = f"Tramo {max_height}p"
     progress(0.02, f"Preparando descarga {start_sec:.0f}-{end_sec:.0f} s en {max_height}p")
-    base = _base_ydl_opts() | {
+    base = _base_ydl_opts(cookiefile) | {
         "format": hq_format(max_height),
         "merge_output_format": "mp4",
         "overwrites": True,
     }
-    with yt_dlp.YoutubeDL(base) as ydl:
-        info = ydl.extract_info(url, download=False)
+    try:
+        with yt_dlp.YoutubeDL(base) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as exc:
+        _raise_if_yt_signin(exc)
+        raise
     if info is None:
         raise RuntimeError("yt-dlp no devolvió metadatos")
     duration = float(info.get("duration") or 0.0)
