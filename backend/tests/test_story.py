@@ -241,3 +241,147 @@ def test_the_hand_of_the_rival_is_the_one_close_to_the_ball():
     assert story.hand_of_rival(*rival_strokes(True, count=5)) == "right"
     assert story.hand_of_rival(*rival_strokes(True, kind="serve")) == "right"
     assert story.hand_of_rival(dict(poses=[], strokes=[]), np.empty((0, 3))) == "right"
+
+
+def test_default_workers_respects_env_and_bounds(monkeypatch):
+    monkeypatch.setenv("TT_STORY_WORKERS", "3")
+    assert story._default_workers() == 3
+    monkeypatch.setenv("TT_STORY_WORKERS", "0")
+    assert story._default_workers() == 1
+    monkeypatch.setenv("TT_STORY_WORKERS", "invalid")
+    assert 1 <= story._default_workers() <= 4
+    monkeypatch.delenv("TT_STORY_WORKERS", raising=False)
+    assert 1 <= story._default_workers() <= 4
+
+
+def test_prepare_parallel_matches_sequential_bit_for_bit(tmp_path, monkeypatch):
+    import json
+
+    import cv2
+
+    from tt_data.pipeline import space
+
+    # Real camera projection for 2 synthetic rallies so spawned workers run real story.tell().
+    w, h = 640, 360
+    corners = [(0.3, 0.4), (0.7, 0.4), (0.8, 0.7), (0.2, 0.7)]
+    posts = [(0.25, 0.55), (0.75, 0.55)]
+    cam = space.locate(corners, posts, w, h)
+
+    video = tmp_path / "match.mp4"
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), 30, (w, h))
+    for _ in range(5):
+        writer.write(np.zeros((h, w, 3), dtype=np.uint8))
+    writer.release()
+
+    # Build 2 simple rallies with poses, bounces, audio peaks and trail points projected by cam.
+    rallies = [
+        dict(start=1.0, serve=1.1, end=1.8, hits=2),
+        dict(start=5.0, serve=5.1, end=5.8, hits=2),
+    ]
+    bounces = []
+    trail = []
+    strokes_list = []
+    poses = []
+    near_joints = [None] * 17
+    sample_pose = {
+        5: [0.46, 0.65],
+        6: [0.54, 0.65],
+        11: [0.47, 0.80],
+        12: [0.53, 0.80],
+        10: [0.56, 0.70],
+    }
+    for idx, pt in sample_pose.items():
+        near_joints[idx] = pt
+    for r_idx, r in enumerate(rallies):
+        t0 = r["start"]
+        bounces.append(dict(time=t0 + 0.15, x=76.0, y=220.0, zone=dict(half="near")))
+        bounces.append(dict(time=t0 + 0.45, x=76.0, y=60.0, zone=dict(half="far")))
+        strokes_list.append(dict(rally=r_idx, time=t0 + 0.05, side="near", mine=True, kind="serve"))
+        strokes_list.append(
+            dict(rally=r_idx, time=t0 + 0.65, side="far", mine=False, kind="forehand")
+        )
+        for k in range(8):
+            poses.append(dict(time=round(t0 + k * 0.1, 3), people=[near_joints]))
+        for k in range(15):
+            t = t0 + 0.05 + k * 0.04
+            y = 260.0 - k * 15.0
+            z = 20.0 + 18.0 * np.sin(np.pi * (k % 7) / 7)
+            px, py = cam.project(np.array([[76.0, y, z]]))[0]
+            pt = [float(px / w), float(py / h)]
+            trail.append(dict(time=round(t, 3), track=[pt, pt, pt]))
+
+    # Real sound.Ear instance with clear peaks at the bounces so worker pickling of ear is tested.
+    audio_t = np.arange(0.0, 7.0, 0.002)
+    strength = np.zeros_like(audio_t)
+    for bt in (1.15, 1.45, 5.15, 5.45):
+        strength[np.abs(audio_t - bt) < 0.006] = 6.0
+    real_ear = sound.Ear(audio_t, strength, [1.15, 1.45, 5.15, 5.45])
+    assert real_ear.useful
+    monkeypatch.setattr(story, "camera_of", lambda *a, **kw: cam)
+    monkeypatch.setattr(story.sound, "listen", lambda *a, **kw: real_ear)
+
+    outputs = []
+    for workers in (1, 2):
+        folder = tmp_path / f"w{workers}"
+        folder.mkdir()
+        (folder / "analysis.json").write_text(
+            json.dumps(dict(bounces=bounces, trail=trail, poses=poses, rallies=rallies)),
+            encoding="utf-8",
+        )
+        (folder / "strokes.json").write_text(
+            json.dumps(dict(sides=["near", "near"], strokes=strokes_list)),
+            encoding="utf-8",
+        )
+        prog = []
+        job = dict(
+            match=str(folder),
+            video=str(video),
+            story=f"sig-{workers}",
+            corners=corners,
+            posts=posts,
+            hand="right",
+        )
+        story.prepare(job, progress=prog.append, workers=workers)
+        assert prog and prog[-1] == 1.0 and len(prog) == 2
+        saved = json.loads((folder / "story.json").read_text(encoding="utf-8"))
+        saved.pop("signature")
+        outputs.append(saved)
+
+    assert outputs[0] == outputs[1]
+
+
+def test_worker_run_kills_process_group_on_stop(tmp_path):
+    import os
+    import sys
+    import time
+
+    from tt_data import worker
+
+    pid_file = tmp_path / "child.pid"
+    script = (
+        "import pathlib, subprocess, sys, time\n"
+        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid))\n"
+        "time.sleep(60)\n"
+    )
+    started = time.monotonic()
+
+    def check():
+        if pid_file.exists() or time.monotonic() - started > 5:
+            raise worker.Stopped("cancel")
+
+    with pytest.raises(worker.Stopped):
+        worker.run([sys.executable, "-c", script], check, lambda: False, lambda *_: None, every=0.1)
+
+    assert pid_file.exists()
+    child_pid = int(pid_file.read_text().strip())
+    deadline = time.monotonic() + 2.0
+    alive = True
+    while time.monotonic() < deadline:
+        try:
+            os.kill(child_pid, 0)
+            time.sleep(0.05)
+        except ProcessLookupError:
+            alive = False
+            break
+    assert not alive
