@@ -235,7 +235,7 @@ def phase_of(count):
     return next(name for name, limit in PHASES if count <= limit)
 
 
-def build(data, strokes, points, told=None):
+def build(data, strokes, points, told=None, spins=None):
     """``strokes`` already carry the corrections of the user in ``label``.
 
     ``told`` are the stories of the rallies. Without them, bounces are only those seen.
@@ -257,7 +257,7 @@ def build(data, strokes, points, told=None):
         from .story import pick
 
         final = [s for played in shots.values() for s in played]
-        found, guesses = shots_mod.of_match(told, data, final, results)
+        found, guesses = shots_mod.of_match(told, data, final, results, spins=spins)
         landed_in = {}
         for shot in found:
             if shot["land"]:

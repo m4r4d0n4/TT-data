@@ -7,6 +7,7 @@ from .calibration import TABLE_LENGTH_CM, TABLE_WIDTH_CM
 
 NET = TABLE_LENGTH_CM / 2
 SAME_HIT = 0.3  # seconds between a hit of the story and the stroke seen in the image
+SAME_SPIN = 0.08  # seconds between a hit of the story and its spin estimate
 USELESS = 0.45  # share of flights that do not fit the image, from which a rally is left out
 SPEEDS = (5, 170)  # km/h, what is believable
 STEP, LONGEST = 0.01, 1.0  # seconds, to follow a ball nobody touches until it falls
@@ -75,7 +76,7 @@ def missed(path, nodes, i, ends, side):
     return seen_from(x, y, side)
 
 
-def of_rally(index, stories, strokes, side, winner):
+def of_rally(index, stories, strokes, side, winner, spins=()):
     """Shots of a rally, and who won it according to them if that is clear.
 
     ``winner`` is "me", "rival" or None. Places are seen by whoever hits, except ``came``, where
@@ -103,6 +104,15 @@ def of_rally(index, stories, strokes, side, winner):
         ]
         stroke = min(near, key=lambda s: abs(s["time"] - nodes[i]["time"]), default=None)
         kind = "serve" if nodes[i]["event"] == "serve" else stroke and stroke["kind"]
+        spin_hit = (
+            min(
+                (s for s in spins if abs(s["time"] - nodes[i]["time"]) < SAME_SPIN),
+                key=lambda s: abs(s["time"] - nodes[i]["time"]),
+                default=None,
+            )
+            if nodes[i]["event"] == "hit"
+            else None
+        )
         if landed is not None:
             ends = "in"
         elif loser is None and k + 1 == len(hits):
@@ -125,6 +135,7 @@ def of_rally(index, stories, strokes, side, winner):
             else None,
             last=k + 1 == len(hits),
             speed=None,
+            spin=spin_hit["spin"] if spin_hit else None,
         )
         if landed == i + 1 and told["checks"][i] == "seen" and nodes[i]["event"] == "hit":
             speed = float(np.linalg.norm(path.velocities(i)[0])) * 0.036
@@ -134,19 +145,55 @@ def of_rally(index, stories, strokes, side, winner):
     return result, won
 
 
-def of_match(told, data, strokes, results):
+def of_match(told, data, strokes, results, spins=None):
     """Shots of all the rallies that count, and the likely winner of those without one."""
     by_rally = {}
     for stroke in strokes:
         by_rally.setdefault(stroke["rally"], []).append(stroke)
+    spins_by_rally = {}
+    for item in spins or ():
+        spins_by_rally.setdefault(item["rally"], []).append(item)
     found, guesses = [], {}
     for index, stories in enumerate(told["rallies"]):
         winner = results[index][0]
         if winner == "none":
             continue
         side = data["sides"][index]
-        shots, won = of_rally(index, stories, by_rally.get(index, []), side, winner)
+        shots, won = of_rally(
+            index,
+            stories,
+            by_rally.get(index, []),
+            side,
+            winner,
+            spins=spins_by_rally.get(index, ()),
+        )
         found += shots
         if won and not winner:
             guesses[index] = won
     return found, guesses
+
+
+def faced(shots):
+    """Every opponent ball that landed on the user's side and whether the user missed it."""
+    items = []
+    for i, ball in enumerate(shots):
+        if ball["mine"] or not ball.get("land"):
+            continue
+        nxt = shots[i + 1] if i + 1 < len(shots) else None
+        if not nxt or nxt["rally"] != ball["rally"] or not nxt["mine"]:
+            if not (ball.get("last") and ball.get("ends") == "in"):
+                continue
+            how = "none"
+        else:
+            how = nxt["ends"] if nxt.get("ends") in ("net", "out") else "back"
+        items.append(
+            dict(
+                rally=ball["rally"],
+                time=ball["time"],
+                land=ball["land"],
+                speed=ball.get("speed"),
+                spin=ball.get("spin"),
+                how=how,
+            )
+        )
+    return items

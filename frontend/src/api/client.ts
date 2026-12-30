@@ -108,6 +108,14 @@ export interface Shot {
   /** Where a lost ball goes, as seen by whoever hits; at 0 from the net if it does not pass it. */
   miss: [number, number] | null;
   ends: "in" | "net" | "out" | null; last: boolean; speed: number | null;
+  spin?: Spin | null;
+}
+export interface FacedBall {
+  rally: number; time: number; land: [number, number];
+  speed: number | null; spin: Spin | null; how: "back" | "net" | "out" | "none";
+}
+export interface BallTrends {
+  matches: { id: string; name: string; balls: FacedBall[] }[];
 }
 export interface MatchReport {
   /** Null until the ball has been followed; then ``following`` tells how far it has got. */
@@ -184,6 +192,7 @@ export const api = {
   unlabelStroke: (id: string, time: number) =>
     request<void>("DELETE", `/api/matches/${id}/strokes/label?t=${encodeURIComponent(time)}`),
   report: (id: string) => request<MatchReport>("GET", `/api/matches/${id}/report`),
+  ballTrends: () => request<BallTrends>("GET", "/api/trends/balls"),
   setWinner: (id: string, time: number, winner: Winner | null) =>
     request<MatchReport>("PUT", `/api/matches/${id}/report/winner`, { time, winner }),
   setBoardSide: (id: string, left: "near" | "far") =>

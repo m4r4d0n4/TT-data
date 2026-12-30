@@ -4,9 +4,13 @@ The spin itself cannot be seen, but it bends the flight: topspin pushes the ball
 backspin holds it up. The flight is fitted to the image with the spin as one more unknown.
 """
 
+import json
+import uuid
+from pathlib import Path
+
 import numpy as np
 
-from . import flight, space, strokes
+from . import flight, report, space, story, strokes
 
 # Bump when the results change so that the stored ones are made again.
 VERSION = 1
@@ -77,8 +81,18 @@ def name(spin, doubt):
     return "top" if spin > 0 else "back"
 
 
+def _is_rally_hit(node):
+    if "event" in node:
+        return node["event"] == "hit"
+    return node.get("kind") == "hit"
+
+
+def _is_bounce(node):
+    return (node.get("kind") or node.get("event")) == "bounce"
+
+
 def strokes_of(rally, ball, camera, scale=1.0):
-    """Spin of the strokes of a rally of the plan: (time, side, name).
+    """Spin of the strokes of a rally of the plan or story: (time, side, name).
 
     The serve is left out: it bounces first on the side of who serves.
     """
@@ -87,10 +101,10 @@ def strokes_of(rally, ball, camera, scale=1.0):
     times = np.array([n["time"] for n in nodes])
     pushes = np.array(rally["pushes"])
     for i in range(1, len(nodes) - 1):
-        if nodes[i]["kind"] != "hit":
+        if not _is_rally_hit(nodes[i]):
             continue
         kind = None
-        if nodes[i + 1]["kind"] == "bounce" and checks[i] == "seen":
+        if _is_bounce(nodes[i + 1]) and checks[i] == "seen":
             start, end = times[i], times[i + 1]
             seen = ball[(ball[:, 0] > start + 0.015) & (ball[:, 0] < end - 0.01)]
             if len(seen):
@@ -117,3 +131,97 @@ def of_match(plan, camera, trail):
         for rally in plan["rallies"]
         for time, side, kind in strokes_of(rally, ball, camera, plan["width"] / 1920)
     ]
+
+
+def _story_rally(index, stories, winner, side, ball, camera, scale):
+    """Spin of every stroke in one rally of ``story.json``."""
+    if winner == "none":
+        return []
+    tale, _ = story.pick(stories, report.end_of(winner, side))
+    if not tale or tale["checks"].count("wrong") > 0.45 * len(tale["checks"]):
+        return []
+    return [
+        dict(rally=index, time=time, mine=hitter == side, spin=kind)
+        for time, hitter, kind in strokes_of(tale, ball, camera, scale)
+    ]
+
+
+def of_story(told, data, results, width, height):
+    """Spin of every rally stroke directly from ``story.json``, without needing 3D scenes."""
+    if not told or not told.get("camera") or not told.get("rallies"):
+        return []
+    camera = story.camera_from(told["camera"])
+    size = np.array([1, width, height])
+    ball = np.array(strokes.path_of(data.get("trail", ())), dtype=float).reshape(-1, 3) * size
+    sides = data["sides"]
+    scale = width / 1920
+    found = []
+    for index, stories in enumerate(told["rallies"]):
+        found.extend(
+            _story_rally(index, stories, results[index][0], sides[index], ball, camera, scale)
+        )
+    return found
+
+
+def load_or_compute(folder, told, data, results, width, height):
+    """Load per-rally cached spins from ``spins.json``, recomputing only changed rallies."""
+    if not told or not told.get("camera") or not told.get("rallies"):
+        return []
+    folder = Path(folder)
+    wanted = told.get("signature")
+    sides = data.get("sides", ())
+    count = min(len(told["rallies"]), len(results), len(sides))
+    spins_path = folder / "spins.json"
+    cached = {}
+    try:
+        saved = json.loads(spins_path.read_text(encoding="utf-8"))
+        if (
+            isinstance(saved, dict)
+            and saved.get("version") == VERSION
+            and saved.get("story") == wanted
+            and isinstance(saved.get("rallies"), dict)
+        ):
+            cached = saved["rallies"]
+    except (OSError, ValueError, TypeError):
+        pass
+
+    camera = None
+    ball = None
+    scale = width / 1920
+    updated = {}
+    found = []
+    dirty = len(cached) != count
+    for index in range(count):
+        winner, side = results[index][0], sides[index]
+        key = [report.end_of(winner, side) if winner != "none" else None, side]
+        entry = cached.get(str(index))
+        if (
+            isinstance(entry, dict)
+            and entry.get("key") == key
+            and isinstance(entry.get("strokes"), list)
+        ):
+            rally_spins = entry["strokes"]
+        else:
+            if camera is None:
+                camera = story.camera_from(told["camera"])
+                size = np.array([1, width, height])
+                raw = strokes.path_of(data.get("trail", ()))
+                ball = np.array(raw, dtype=float).reshape(-1, 3) * size
+            rally_spins = _story_rally(
+                index, told["rallies"][index], winner, side, ball, camera, scale
+            )
+            dirty = True
+        updated[str(index)] = dict(key=key, strokes=rally_spins)
+        found.extend(rally_spins)
+
+    if dirty and folder.is_dir():
+        tmp = spins_path.with_name(uuid.uuid4().hex + ".tmp")
+        try:
+            payload = dict(version=VERSION, story=wanted, rallies=updated)
+            tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+            tmp.replace(spins_path)
+        except OSError:
+            pass
+        finally:
+            tmp.unlink(missing_ok=True)
+    return found

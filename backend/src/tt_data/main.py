@@ -791,10 +791,12 @@ def create_app(
 
     def report_of(match_id: str) -> dict:
         from tt_data.pipeline import analysis, report, story
+        from tt_data.pipeline import spin as spin_mod
 
         data = stored_analysis(match_id)
         if not data:
             raise HTTPException(409, "El partido todavía se está analizando")
+        match = get_match_or_404(match_id)
         dest = analysis_input(match_id)[1]
         left = board_left(match_id)
         folder, config = scenes_input(match_id)
@@ -808,6 +810,7 @@ def create_app(
             _file_stamp(story_path),
             _file_stamp(dest.with_name("labels.json")),
             _file_stamp(dest.with_name("points.json")),
+            _file_stamp(dest.with_name("spins.json")),
         )
         with report_lock:
             cached = report_cache.get(match_id)
@@ -817,8 +820,20 @@ def create_app(
         else:
             points = analysis.read_points(dest, left)
             told = story.read(folder.parent, config["story"])
-            made = report.build(data, analysis.labelled(data, dest), points, told)
+            spins = None
+            if told is not None:
+                results = report.outcomes(data, points, told)
+                spins = spin_mod.load_or_compute(
+                    folder.parent,
+                    told,
+                    data,
+                    results,
+                    match.width or 1920,
+                    match.height or 1080,
+                )
+            made = report.build(data, analysis.labelled(data, dest), points, told, spins=spins)
             has_story = told is not None
+            stamp = (*stamp[:8], _file_stamp(dest.with_name("spins.json")))
             with report_lock:
                 if len(report_cache) >= 16 and match_id not in report_cache:
                     report_cache.pop(next(iter(report_cache)))
@@ -834,6 +849,29 @@ def create_app(
     @app.get("/api/matches/{match_id}/report")
     def get_report(match_id: str) -> dict:
         return report_of(match_id)
+
+    @app.get("/api/trends/balls")
+    def ball_trends() -> dict:
+        """Received opponent balls per match, for cross-match spin/speed/placement stats."""
+        from tt_data.pipeline import shots as shots_mod
+
+        items = []
+        for match in store.list_matches():
+            if match.status != "ready" or not match.calibration:
+                continue
+            try:
+                rep = report_of(match.id)
+            except HTTPException:
+                continue
+            except Exception:  # noqa: BLE001
+                logger.warning("Skipping match %s in ball trends", match.id, exc_info=True)
+                continue
+            if not rep.get("shots"):
+                continue
+            balls = shots_mod.faced(rep["shots"])
+            if balls:
+                items.append(dict(id=match.id, name=match.name, balls=balls))
+        return dict(matches=items)
 
     @app.put("/api/matches/{match_id}/report/winner")
     def set_winner(match_id: str, body: RallyWinner) -> dict:
