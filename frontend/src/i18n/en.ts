@@ -342,7 +342,6 @@ export const en: Record<string, string> = {
   "Golpes/pto": "Hits/pt",
   "Abrir {0}": "Open {0}",
   "Ordenado por fecha del título cuando la incluye. Los porcentajes de saque, resto y puntos salen de las jugadas con ganador conocido.": "Ordered by the date in the title when present. Serve, return and point percentages come from rallies with a known winner.",
-  "Qué bolas fallas más entre partidos": "Which balls you miss most across matches",
   "Cargando tendencias…": "Loading trends…",
   "No se pudieron cargar las tendencias.": "Could not load trends.",
   "Necesitas al menos 2 partidos analizados con mesa marcada.": "You need at least 2 analysed matches with a marked table.",

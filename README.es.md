@@ -17,7 +17,7 @@ TT-data convierte grabaciones con trípode o directos largos de torneo en estad�
 - **Análisis táctico accionable:**
   - **Lo clave del partido:** resume qué te funciona (saque, resto, peloteos largos, golpe más seguro) y qué te cuesta puntos, con salto directo a esas jugadas.
   - **Mapa de pista entera:** muestra dónde entran tus bolas y por dónde fallas (red, laterales o largas) siempre desde tu perspectiva, además de qué bolas del rival fallas más por zona, velocidad y efecto 3D (incluyendo saques, estimado por física de vuelo/rebote y cinemática de postura opcional).
-  - **Tendencias y evolución entre partidos (beta):** agrupa entre varios partidos qué tipos de bola te cuestan más y sigue tu evolución partido a partido (saque, resto, fallos de derecha/revés, sets y duración media del punto) desde la portada.
+  - **Tendencias y evolución entre partidos (beta):** agrupa entre varios partidos qué tipos de bola te cuestan más y sigue tu evolución partido a partido (saque, resto, fallos de derecha/revés, sets y golpes medios por punto) desde la portada.
   - **Golpes y revisión rápida:** conteo de derecha, revés y saque con detección automática de rivales zurdos y revisión a cámara lenta con opción de deshacer.
 - **Repeticiones en 3D opcionales:** reconstruye las jugadas en Three.js (*Vídeo*, *Tus ojos*, *Rival*, *Arriba*, *Lado*) con cuerpos 3D, pala y efecto estimado. Incluye la casilla **3D rápido: solo jugadas** para omitir los ratos entre puntos y ahorrar casi la mitad de tiempo.
 - **Bilingüe y pensado para móvil:** interfaz en español e inglés con reproducción inline adaptada a móvil y escritorio.
