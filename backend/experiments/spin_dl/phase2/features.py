@@ -100,7 +100,7 @@ def extract_pose_kinematics(
         return feats, (float(center[0]), float(center[1]), float(torso_len * 3.2))
     is_right = m_right >= m_left
     w_idx, e_idx, s_idx = (10, 8, 6) if is_right else (9, 7, 5)
-    off_w_idx = 9 if is_right else 10
+    off_w_idx, off_s_idx = (9, 5) if is_right else (10, 6)
     # Mirror x so hitting side is canonical regardless of left/right-handedness
     x_sign = 1.0 if is_right else -1.0
 
@@ -139,8 +139,10 @@ def extract_pose_kinematics(
     ang_pre = elbow_angle(-0.10)
     ang_hit = elbow_angle(0.0)
     ang_post = elbow_angle(0.10)
-    sh_rot = float((norm_pt(t_hit + 0.10, 6)[0] - norm_pt(t_hit + 0.10, 5)[0]) -
-                   (norm_pt(t_hit - 0.10, 6)[0] - norm_pt(t_hit - 0.10, 5)[0]))
+    sh_rot = float(
+        (norm_pt(t_hit + 0.10, s_idx)[0] - norm_pt(t_hit + 0.10, off_s_idx)[0])
+        - (norm_pt(t_hit - 0.10, s_idx)[0] - norm_pt(t_hit - 0.10, off_s_idx)[0])
+    )
 
     vec = np.concatenate([
         wrists.ravel(),  # 12
@@ -166,20 +168,25 @@ def extract_pose_kinematics(
 
 def _crop_frame(frame: np.ndarray, cx: float, cy: float, size_px: float) -> np.ndarray:
     h, w = frame.shape[:2]
+    if h == 0 or w == 0:
+        return np.zeros((CROP_SIZE, CROP_SIZE, 3), dtype=np.uint8)
     half = max(36, int(round(size_px * 0.5)))
-    x0, y0 = int(round(cx)) - half, int(round(cy)) - half
+    cx_i = int(np.clip(round(cx), 0, w - 1))
+    cy_i = int(np.clip(round(cy), 0, h - 1))
+    x0, y0 = cx_i - half, cy_i - half
     x1, y1 = x0 + 2 * half, y0 + 2 * half
-    # Pad safely if crop touches image boundary
     pad_l, pad_t = max(0, -x0), max(0, -y0)
     pad_r, pad_b = max(0, x1 - w), max(0, y1 - h)
     crop = frame[max(0, y0) : min(h, y1), max(0, x0) : min(w, x1)]
+    if crop.size == 0:
+        return np.zeros((CROP_SIZE, CROP_SIZE, 3), dtype=np.uint8)
     if pad_l or pad_t or pad_r or pad_b:
         crop = cv2.copyMakeBorder(crop, pad_t, pad_b, pad_l, pad_r, cv2.BORDER_REPLICATE)
     return cv2.resize(crop, (CROP_SIZE, CROP_SIZE), interpolation=cv2.INTER_AREA)
 
 
 def compute_flow_features(crops: list[np.ndarray]) -> np.ndarray:
-    """8-bin optical-flow orientation histogram + vertical/horizontal swing moments (16 dims)."""
+    """Two-window 6-bin optical-flow histograms + vertical/magnitude moments (16 dims)."""
     if len(crops) < 3:
         return np.zeros(FLOW_DIM, dtype=np.float32)
     grays = [cv2.cvtColor(cv2.resize(c, (80, 80)), cv2.COLOR_BGR2GRAY) for c in crops]
@@ -250,7 +257,6 @@ def extract_all(data_dir: Path) -> Path:
     flow_list: list[np.ndarray] = []
     rgb_list: list[np.ndarray] = []
     diff_list: list[np.ndarray] = []
-    v1_list: list[str] = []
 
     t0 = time.perf_counter()
     for folder in sorted((data_dir / "matches").iterdir()):
@@ -446,7 +452,6 @@ def extract_all(data_dir: Path) -> Path:
             flow_list.append(flow_vec)
             rgb_list.append(f_rgb)
             diff_list.append(f_diff)
-            v1_list.append("")
 
         cap.release()
         dt_s = time.perf_counter() - t0

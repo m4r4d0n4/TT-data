@@ -207,7 +207,8 @@ def run_lomo_benchmark(data_dir: Path, save_pose_model: bool = False) -> dict:
 
     eval_all = np.flatnonzero(human_y >= 0)
     eval_tb = np.flatnonzero((human_y == 0) | (human_y == 2))
-    hyb_accepted = hyb_ok & (hyb_abs_z >= 1.5) & (hyb_err <= 4.0)
+    hyb_accepted_15 = hyb_ok & (hyb_abs_z >= 1.5) & (hyb_err <= 4.0)
+    hyb_accepted_12 = hyb_ok & (hyb_abs_z >= 1.2) & (hyb_err <= 4.0)
 
     def _bal_acc(preds: list[str | None], truths: list[str]) -> tuple[float, float, float]:
         ok = [(p, t) for p, t in zip(preds, truths, strict=True) if p is not None]
@@ -217,11 +218,11 @@ def run_lomo_benchmark(data_dir: Path, save_pose_model: bool = False) -> dict:
         rb = float(np.mean(backs)) if backs else 0.0
         return rt, rb, 0.5 * (rt + rb)
 
-    # Late-fusion cascade: Hybrid v2 (z >= 1.2) -> strict 3-class Pose fallback (p >= 0.55)
+    # Late-fusion cascade (note: thresholds tuned on LOMO; report Hybrid z>=1.2 separately too)
     def cascade_predict(idxs: np.ndarray) -> tuple[list[str | None], list[float]]:
         preds, confs = [], []
         for i in idxs:
-            if hyb_ok[i] and hyb_err[i] <= 4.0 and hyb_abs_z[i] >= 1.2:
+            if hyb_accepted_12[i]:
                 preds.append("top" if hyb_w[i] > 0 else "back")
                 confs.append(float(hyb_abs_z[i]) + 1.0)
             else:
@@ -240,10 +241,16 @@ def run_lomo_benchmark(data_dir: Path, save_pose_model: bool = False) -> dict:
         if not len(idxs):
             return
         truths = [INV_CLS[int(human_y[i])] for i in idxs]
-        h_preds = [("top" if hyb_w[i] > 0 else "back") if hyb_accepted[i] else None for i in idxs]
-        h_confs = [float(hyb_abs_z[i]) if hyb_accepted[i] else 0.0 for i in idxs]
+        h15_p = [("top" if hyb_w[i] > 0 else "back") if hyb_accepted_15[i] else None for i in idxs]
+        h15_c = [float(hyb_abs_z[i]) if hyb_accepted_15[i] else 0.0 for i in idxs]
+        h12_p = [("top" if hyb_w[i] > 0 else "back") if hyb_accepted_12[i] else None for i in idxs]
+        h12_c = [float(hyb_abs_z[i]) if hyb_accepted_12[i] else 0.0 for i in idxs]
         c_preds, c_confs = cascade_predict(idxs)
-        rows = [("Hybrid v2 (z>=1.5)", h_preds, h_confs), ("Cascade (Hyb->Pose)", c_preds, c_confs)]
+        rows = [
+            ("Hybrid v2 (z>=1.5)", h15_p, h15_c),
+            ("Hybrid v2 (z>=1.2)", h12_p, h12_c),
+            ("Cascade (Hyb->Pose)", c_preds, c_confs),
+        ]
         for name in modes:
             p = oof_probs[name][idxs]
             p_b, p_t = p[:, 0], p[:, 2]
@@ -274,6 +281,27 @@ def run_lomo_benchmark(data_dir: Path, save_pose_model: bool = False) -> dict:
         "LOMO TOP/BACK — SERVES ONLY",
         np.array([i for i in eval_tb if is_serves[i]], dtype=int),
     )
+
+    print(f"\n=== STRICT PRECISION INCLUDING NEUTRALS AS ERRORS (n={len(eval_all)}) ===")
+    all_truths = [INV_CLS[int(human_y[i])] for i in eval_all]
+    for name, preds in [
+        (
+            "Hybrid v2 (z>=1.5)",
+            [("top" if hyb_w[i] > 0 else "back") if hyb_accepted_15[i] else None for i in eval_all],
+        ),
+        (
+            "Hybrid v2 (z>=1.2)",
+            [("top" if hyb_w[i] > 0 else "back") if hyb_accepted_12[i] else None for i in eval_all],
+        ),
+        ("Cascade (Hyb->Pose)", cascade_predict(eval_all)[0]),
+    ]:
+        acc_items = [(p, t) for p, t in zip(preds, all_truths, strict=True) if p is not None]
+        n_neu_fp = sum(t == "neutral" for _, t in acc_items)
+        strict_prec = sum(p == t for p, t in acc_items) / max(1, len(acc_items))
+        print(
+            f"  {name:22s} | accepted={len(acc_items):3d}/{len(eval_all)} "
+            f"| strictPrec(incl.neutral)={100 * strict_prec:5.1f}% | neutral_FP={n_neu_fp}"
+        )
 
     print(f"\n=== LOMO 3-CLASS (back/neutral/top) — ALL (n={len(eval_all)}) ===")
     y_true3 = human_y[eval_all]
