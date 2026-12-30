@@ -1,0 +1,576 @@
+"""Condensed broadcast-style match MP4 export with live TV scorebug and serve indicator."""
+
+from __future__ import annotations
+
+import logging
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import av
+from PIL import Image, ImageDraw, ImageFont
+
+from tt_data.pipeline.ingest import ffmpeg_exe
+from tt_data.pipeline.reel import MIN_CLIP_SEC, safe_filename
+
+logger = logging.getLogger(__name__)
+
+MAX_EXPORT_SEC = 1800.0
+PRE_PAD_SEC = 0.30
+POST_PAD_SEC = 1.05
+SCORE_DELAY_SEC = 0.15
+
+_BOLD_FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+)
+_REG_FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+)
+
+
+@dataclass(frozen=True)
+class ScoreState:
+    sets_me: int
+    pts_me: int
+    sets_rival: int
+    pts_rival: int
+    serving: bool | None
+    set_num: int | None
+    scored_by: str | None = None  # "me" | "rival" | None (highlights freshly scored point)
+
+
+@dataclass(frozen=True)
+class ExportClip:
+    start: float
+    end: float
+    change_at: float
+    pre: ScoreState | None
+    post: ScoreState | None
+
+
+def _load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = _BOLD_FONT_CANDIDATES if bold else _REG_FONT_CANDIDATES
+    for path in candidates:
+        if Path(path).is_file():
+            try:
+                return ImageFont.truetype(path, size=size)
+            except OSError:
+                continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _truncate(text: str, limit: int = 18) -> str:
+    clean = " ".join((text or "").split())
+    if not clean:
+        return "—"
+    return clean if len(clean) <= limit else clean[: limit - 1].rstrip() + "…"
+
+
+def _is_set_finished(a: int, b: int) -> bool:
+    return max(a, b) >= 11 and abs(a - b) >= 2
+
+
+def _set_winner(games: list[list[int]], set_idx: int, pts_me: int, pts_rival: int) -> str | None:
+    if set_idx < len(games) and len(games[set_idx]) == 2:
+        g_me, g_rv = games[set_idx]
+        if g_me > g_rv:
+            return "me"
+        if g_rv > g_me:
+            return "rival"
+    if pts_me > pts_rival:
+        return "me"
+    if pts_rival > pts_me:
+        return "rival"
+    return None
+
+
+def timeline_of(
+    report: dict,
+    duration: float,
+    show_score: bool = True,
+) -> list[ExportClip]:
+    """Build chronological rally clips with pre-rally and post-rally live TV score states."""
+    rallies = [r for r in (report.get("rallies") or []) if r.get("winner") != "none"]
+    if not rallies:
+        raise ValueError("No hay jugadas válidas para exportar")
+
+    has_winners = any(r.get("winner") in ("me", "rival") for r in rallies)
+    use_score = bool(show_score and has_winners)
+    games: list[list[int]] = list(report.get("games") or [])
+
+    # Sort chronologically just in case.
+    ordered = sorted(rallies, key=lambda r: float(r["start"]))
+    sets_me = 0
+    sets_rival = 0
+    pts_me = 0
+    pts_rival = 0
+    cur_set: int | None = None
+    set_idx = 0
+
+    clips: list[ExportClip] = []
+    for idx, r in enumerate(ordered):
+        pre_state: ScoreState | None = None
+        post_state: ScoreState | None = None
+        if use_score:
+            r_set = r.get("set")
+            if cur_set is not None and r_set is not None and r_set != cur_set:
+                won_prev = _set_winner(games, set_idx, pts_me, pts_rival)
+                if won_prev == "me":
+                    sets_me += 1
+                elif won_prev == "rival":
+                    sets_rival += 1
+                pts_me = 0
+                pts_rival = 0
+                set_idx += 1
+            if r_set is not None:
+                cur_set = int(r_set)
+
+            serving = r.get("serving")
+            pre_state = ScoreState(
+                sets_me=sets_me,
+                pts_me=pts_me,
+                sets_rival=sets_rival,
+                pts_rival=pts_rival,
+                serving=serving,
+                set_num=cur_set,
+                scored_by=None,
+            )
+
+            winner = r.get("winner")
+            if winner == "me":
+                pts_me += 1
+            elif winner == "rival":
+                pts_rival += 1
+
+            # Check if this rally ends the set (next rally starts a new set, or final set won).
+            next_set = ordered[idx + 1].get("set") if idx + 1 < len(ordered) else None
+            set_ended = (
+                (next_set is not None and cur_set is not None and next_set != cur_set)
+                or (idx + 1 == len(ordered) and _is_set_finished(pts_me, pts_rival))
+            )
+            won_now = _set_winner(games, set_idx, pts_me, pts_rival) if set_ended else None
+            post_sets_me = sets_me + (1 if won_now == "me" else 0)
+            post_sets_rv = sets_rival + (1 if won_now == "rival" else 0)
+            post_state = ScoreState(
+                sets_me=post_sets_me,
+                pts_me=pts_me,
+                sets_rival=post_sets_rv,
+                pts_rival=pts_rival,
+                serving=serving,
+                set_num=cur_set,
+                scored_by=winner if winner in ("me", "rival") else None,
+            )
+
+        raw_start = max(0.0, float(r["start"]) - PRE_PAD_SEC)
+        raw_end = float(r["end"]) + POST_PAD_SEC
+        if duration > 0:
+            raw_end = min(raw_end, duration)
+        if idx + 1 < len(ordered):
+            next_start = max(0.0, float(ordered[idx + 1]["start"]) - PRE_PAD_SEC)
+            raw_end = min(raw_end, next_start)
+        if raw_end - raw_start < MIN_CLIP_SEC:
+            continue
+
+        clip_len = raw_end - raw_start
+        change_at = max(0.05, min(clip_len - 0.12, float(r["end"]) - raw_start + SCORE_DELAY_SEC))
+        clips.append(
+            ExportClip(
+                start=raw_start,
+                end=raw_end,
+                change_at=change_at,
+                pre=pre_state,
+                post=post_state,
+            )
+        )
+
+    if not clips:
+        raise ValueError("No hay jugadas válidas para exportar")
+    total_sec = sum(c.end - c.start for c in clips)
+    if total_sec > MAX_EXPORT_SEC:
+        raise ValueError("El vídeo editado supera los 30 minutos de juego")
+    return clips
+
+
+def render_scorebug(
+    state: ScoreState,
+    player_name: str,
+    rival_name: str,
+    video_height: int = 1080,
+) -> Image.Image:
+    """Render a crisp TV-broadcast-style RGBA scorebug (WTT / tennis aesthetic) at 2x AA."""
+    scale = min(2.0, max(0.55, video_height / 1080.0))
+    ss = 2  # 2x supersampling for sharp rounded edges and serve dot
+    k = scale * ss
+
+    def px(v: float) -> int:
+        return max(1, int(round(v * k)))
+
+    p_label = _truncate(player_name or "Tú", 18)
+    r_label = _truncate(rival_name or "Rival", 18)
+
+    font_name = _load_font(px(21), bold=True)
+    font_sets = _load_font(px(21), bold=True)
+    font_pts = _load_font(px(24), bold=True)
+    font_hdr = _load_font(px(13), bold=True)
+
+    # Measure widest player name so the card fits cleanly without clipping or wasted space.
+    probe = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    w_p = probe.textbbox((0, 0), p_label, font=font_name)[2]
+    w_r = probe.textbbox((0, 0), r_label, font=font_name)[2]
+    name_w = max(px(135), min(px(260), max(w_p, w_r) + px(18)))
+
+    strip_w = px(10)
+    dot_col_w = px(26)
+    sets_w = px(44)
+    pts_w = px(54)
+    pad_r = px(8)
+    row_h = px(42)
+    hdr_h = px(22) if state.set_num is not None else 0
+    radius = px(10)
+
+    total_w = strip_w + dot_col_w + name_w + sets_w + pts_w + pad_r
+    total_h = hdr_h + row_h * 2
+
+    img = Image.new("RGBA", (total_w, total_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    # Outer frosted dark broadcast card
+    draw.rounded_rectangle(
+        (0, 0, total_w - 1, total_h - 1),
+        radius=radius,
+        fill=(14, 19, 27, 224),
+        outline=(255, 255, 255, 48),
+        width=max(1, px(1.5)),
+    )
+
+    # Optional crisp top set strip
+    if hdr_h:
+        draw.rounded_rectangle(
+            (0, 0, total_w - 1, hdr_h + radius),
+            radius=radius,
+            fill=(24, 32, 45, 235),
+        )
+        draw.rectangle((0, hdr_h, total_w - 1, hdr_h + radius), fill=(14, 19, 27, 224))
+        draw.line((0, hdr_h, total_w, hdr_h), fill=(255, 255, 255, 28), width=max(1, px(1)))
+        hdr_text = f"SET {state.set_num}"
+        draw.text(
+            (strip_w + px(10), hdr_h // 2),
+            hdr_text,
+            fill=(165, 180, 198, 255),
+            font=font_hdr,
+            anchor="lm",
+        )
+        sets_cx = strip_w + dot_col_w + name_w + sets_w // 2
+        pts_cx = strip_w + dot_col_w + name_w + sets_w + pts_w // 2
+        draw.text(
+            (sets_cx, hdr_h // 2), "SET", fill=(135, 150, 168, 255), font=font_hdr, anchor="mm"
+        )
+        draw.text(
+            (pts_cx, hdr_h // 2), "PTS", fill=(135, 150, 168, 255), font=font_hdr, anchor="mm"
+        )
+
+    rows = (
+        ("me", p_label, state.sets_me, state.pts_me, state.serving is True, (16, 185, 129, 255)),
+        (
+            "rival",
+            r_label,
+            state.sets_rival,
+            state.pts_rival,
+            state.serving is False,
+            (224, 108, 58, 255),
+        ),
+    )
+
+    for idx, (who, name, sets_val, pts_val, is_serving, accent) in enumerate(rows):
+        y0 = hdr_h + idx * row_h
+        y1 = y0 + row_h
+        cy = (y0 + y1) // 2
+
+        if idx == 1:
+            draw.line(
+                (strip_w, y0, total_w - pad_r, y0), fill=(255, 255, 255, 30), width=max(1, px(1))
+            )
+
+        # Left color accent bar inset cleanly inside the rounded border
+        bar_pad = px(6)
+        draw.rounded_rectangle(
+            (px(5), y0 + bar_pad, px(9), y1 - bar_pad),
+            radius=px(2),
+            fill=accent,
+        )
+
+        # Serve indicator ball (warm yellow/amber ping-pong dot)
+        if is_serving:
+            dot_r = px(5.5)
+            dot_cx = strip_w + dot_col_w // 2 + px(1)
+            draw.ellipse(
+                (dot_cx - dot_r, cy - dot_r, dot_cx + dot_r, cy + dot_r),
+                fill=(251, 191, 36, 255),
+                outline=(254, 243, 199, 220),
+                width=max(1, px(1)),
+            )
+
+        # Player name
+        name_x = strip_w + dot_col_w + px(2)
+        name_color = (248, 250, 252, 255) if who == "me" else (226, 232, 240, 255)
+        draw.text((name_x, cy), name, fill=name_color, font=font_name, anchor="lm")
+
+        # Sets column box
+        sets_x0 = strip_w + dot_col_w + name_w + px(3)
+        sets_x1 = sets_x0 + sets_w - px(6)
+        box_pad = px(5)
+        draw.rounded_rectangle(
+            (sets_x0, y0 + box_pad, sets_x1, y1 - box_pad),
+            radius=px(5),
+            fill=(30, 41, 56, 235),
+        )
+        draw.text(
+            ((sets_x0 + sets_x1) // 2, cy),
+            str(sets_val),
+            fill=(203, 213, 225, 255),
+            font=font_sets,
+            anchor="mm",
+        )
+
+        # Points column box (bright highlight when this player just scored!)
+        pts_x0 = strip_w + dot_col_w + name_w + sets_w + px(3)
+        pts_x1 = pts_x0 + pts_w - px(4)
+        just_scored = state.scored_by == who
+        pts_fill = accent if just_scored else (241, 245, 249, 245)
+        pts_ink = (255, 255, 255, 255) if just_scored else (15, 23, 42, 255)
+        draw.rounded_rectangle(
+            (pts_x0, y0 + box_pad, pts_x1, y1 - box_pad),
+            radius=px(6),
+            fill=pts_fill,
+        )
+        draw.text(
+            ((pts_x0 + pts_x1) // 2, cy),
+            str(pts_val),
+            fill=pts_ink,
+            font=font_pts,
+            anchor="mm",
+        )
+
+    out_w, out_h = max(1, total_w // ss), max(1, total_h // ss)
+    return img.resize((out_w, out_h), Image.Resampling.LANCZOS)
+
+
+def _probe_video(source: Path) -> tuple[int, int, float, bool]:
+    with av.open(str(source)) as container:
+        duration = float(container.duration / 1_000_000) if container.duration else 0.0
+        width, height = 1920, 1080
+        if container.streams.video:
+            stream = container.streams.video[0]
+            width = int(stream.codec_context.width or width)
+            height = int(stream.codec_context.height or height)
+            if duration <= 0 and stream.duration and stream.time_base:
+                duration = float(stream.duration * stream.time_base)
+        has_audio = len(container.streams.audio) > 0
+    return width, height, duration, has_audio
+
+
+def _run_ffmpeg(cmd: list[str], timeout_sec: float) -> None:
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=timeout_sec,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or "").strip().splitlines()
+        tail = err[-1] if err else f"exit code {proc.returncode}"
+        logger.warning("ffmpeg export failed (%s): %s", proc.returncode, tail)
+        raise RuntimeError("No se pudo generar el vídeo")
+
+
+def build_match_video(
+    source: Path,
+    report: dict,
+    dest: Path,
+    *,
+    player_name: str = "Tú",
+    rival_name: str = "Rival",
+    show_score: bool = True,
+    progress: Callable[[float, str], None] | None = None,
+    check_cancelled: Callable[[], None] | None = None,
+    timeout_sec: float = 600.0,
+    tmp_root: Path | None = None,
+) -> dict:
+    """Cut all real points of a match and composite a live TV scorebug into a shareable MP4."""
+    _, height, duration, has_audio = _probe_video(source)
+    clips = timeline_of(report, duration, show_score=show_score)
+    exe = ffmpeg_exe()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    work_root = tmp_root or dest.parent
+    work_root.mkdir(parents=True, exist_ok=True)
+    total_sec = sum(c.end - c.start for c in clips)
+    deadline = time.monotonic() + max(timeout_sec, 90.0 + total_sec * 1.5)
+    margin = max(14, int(round(36 * min(2.0, max(0.55, height / 1080.0)))))
+
+    with tempfile.TemporaryDirectory(prefix="tt-export-", dir=work_root) as tmp_str:
+        tmp = Path(tmp_str)
+        # Render and cache unique scorebug PNG states once.
+        png_cache: dict[ScoreState, Path] = {}
+
+        def png_for(state: ScoreState) -> Path:
+            hit = png_cache.get(state)
+            if hit is not None:
+                return hit
+            out = tmp / f"bug_{len(png_cache):03d}.png"
+            render_scorebug(state, player_name, rival_name, video_height=height).save(out, "PNG")
+            png_cache[state] = out
+            return out
+
+        part_paths: list[Path] = []
+        total_clips = len(clips)
+        for idx, clip in enumerate(clips):
+            if check_cancelled:
+                check_cancelled()
+            remaining = deadline - time.monotonic()
+            if remaining <= 1.0:
+                raise RuntimeError("ffmpeg timed out while exporting match video")
+            if progress:
+                progress(
+                    idx / (total_clips + 1),
+                    f"Montando jugada {idx + 1} de {total_clips}",
+                )
+            part = tmp / f"seg_{idx:03d}.mp4"
+            cmd = [
+                exe,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-ss",
+                f"{clip.start:.3f}",
+                "-t",
+                f"{clip.end - clip.start:.3f}",
+                "-i",
+                str(source),
+            ]
+            if clip.pre is not None and clip.post is not None:
+                pre_png = png_for(clip.pre)
+                if clip.pre == clip.post:
+                    cmd += [
+                        "-i",
+                        str(pre_png),
+                        "-filter_complex",
+                        f"[0:v][1:v]overlay=x={margin}:y=H-h-{margin}[v]",
+                        "-map",
+                        "[v]",
+                    ]
+                else:
+                    post_png = png_for(clip.post)
+                    t_chg = f"{clip.change_at:.3f}"
+                    cmd += [
+                        "-i",
+                        str(pre_png),
+                        "-i",
+                        str(post_png),
+                        "-filter_complex",
+                        (
+                            f"[0:v][1:v]overlay=x={margin}:y=H-h-{margin}:enable='lt(t,{t_chg})'[v1];"
+                            f"[v1][2:v]overlay=x={margin}:y=H-h-{margin}:enable='gte(t,{t_chg})'[v]"
+                        ),
+                        "-map",
+                        "[v]",
+                    ]
+            else:
+                cmd += ["-map", "0:v:0"]
+
+            if has_audio:
+                cmd += [
+                    "-map",
+                    "0:a:0",
+                    "-c:a",
+                    "aac",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                    "-b:a",
+                    "128k",
+                ]
+            else:
+                cmd += ["-an"]
+
+            cmd += [
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+                "-video_track_timescale",
+                "90000",
+                "-movflags",
+                "+faststart",
+                str(part),
+            ]
+            _run_ffmpeg(cmd, timeout_sec=remaining)
+            part_paths.append(part)
+
+        if check_cancelled:
+            check_cancelled()
+        if progress:
+            progress(total_clips / (total_clips + 1), "Uniendo vídeo final")
+
+        final_tmp = tmp / "export.mp4"
+        if len(part_paths) == 1:
+            part_paths[0].replace(final_tmp)
+        else:
+            list_file = tmp / "list.txt"
+            list_file.write_text(
+                "\n".join(f"file '{p.name}'" for p in part_paths) + "\n",
+                encoding="utf-8",
+            )
+            remaining = deadline - time.monotonic()
+            if remaining <= 1.0:
+                raise RuntimeError("ffmpeg timed out while concatenating match video")
+            _run_ffmpeg(
+                [
+                    exe,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(list_file),
+                    "-c",
+                    "copy",
+                    "-movflags",
+                    "+faststart",
+                    str(final_tmp),
+                ],
+                timeout_sec=min(90.0, remaining),
+            )
+        final_tmp.replace(dest)
+
+    return dict(
+        clips=len(clips),
+        duration_sec=round(total_sec, 1),
+        scored=any(c.pre is not None for c in clips),
+        size_bytes=dest.stat().st_size,
+    )
+
+
+def export_filename(match_name: str) -> str:
+    stem = safe_filename(match_name).removesuffix(".mp4")
+    return f"{stem}-partido.mp4"

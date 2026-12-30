@@ -280,6 +280,14 @@ class ReelRequest(BaseModel):
     clips: list[ReelClip] = Field(min_length=1, max_length=120)
 
 
+class ExportMatchRequest(BaseModel):
+    """Request body for POST /api/matches/{match_id}/export."""
+
+    player_name: str = Field(default="Tú", max_length=32)
+    rival_name: str = Field(default="Rival", max_length=32)
+    show_score: bool = True
+
+
 class YouTubeCookiesRequest(BaseModel):
     """Netscape-format cookies.txt content supplied by the user for yt-dlp."""
 

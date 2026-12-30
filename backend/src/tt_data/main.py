@@ -27,6 +27,7 @@ from tt_data.models import (
     CreateSourceRequest,
     CreateSourceResponse,
     DetectedPerson,
+    ExportMatchRequest,
     ExtractMatchRequest,
     ExtractMatchResponse,
     FindPlayerRequest,
@@ -83,6 +84,9 @@ def create_app(
     builds = JobManager(max_workers=1)
     build_jobs: dict[str, tuple[str, str]] = {}
     untold_matches: set[str] = set()  # their numbers go before the 3D of any other
+    exports = JobManager(max_workers=1)
+    export_jobs: dict[str, str] = {}
+    export_lock = threading.Lock()
     reel_sem = threading.Semaphore(2)
     body_model = settings.data_dir / "tools" / "bodies"  # see scripts/install_bodies.py
     table_model = settings.data_dir / "weights" / "utt-table.pt2"  # see scripts/install_table.py
@@ -108,6 +112,7 @@ def create_app(
                     logger.exception("No se pudo analizar %s", match.id)
         yield
         stopping.set()
+        exports.shutdown()
         analyses.shutdown()
         builds.shutdown()
         jobs.shutdown()
@@ -408,7 +413,7 @@ def create_app(
 
     @app.get("/api/jobs/{job_id}", response_model=JobStatus)
     def get_job(job_id: str) -> JobStatus:
-        job = jobs.get(job_id) or analyses.get(job_id)
+        job = jobs.get(job_id) or analyses.get(job_id) or exports.get(job_id)
         if not job:
             raise HTTPException(404, "Trabajo no encontrado")
         return job
@@ -672,6 +677,84 @@ def create_app(
             media_type="video/mp4",
             filename=reel.safe_filename(req.title),
             background=BackgroundTask(shutil.rmtree, tmp_dir, True),
+        )
+
+    @app.post("/api/matches/{match_id}/export", response_model=JobStatus)
+    def start_export_match(match_id: str, req: ExportMatchRequest) -> JobStatus:
+        """Build a condensed match MP4 (rallies only) with an optional live TV scorebug."""
+        from tt_data.pipeline import broadcast
+
+        video = ready_match_video(match_id)
+        match = get_match_or_404(match_id)
+        rep = report_of(match_id)
+        try:
+            broadcast.timeline_of(rep, match.duration_sec or 0.0, show_score=req.show_score)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+        dest = store.match_dir(match_id) / "export.mp4"
+        tmp_root = settings.data_dir / "tmp_reels"
+        filename = broadcast.export_filename(match.name)
+        player_name = req.player_name.strip() or "Tú"
+        rival_name = req.rival_name.strip() or "Rival"
+
+        def work(progress: ProgressCallback) -> dict:
+            def check_cancelled() -> None:
+                if stopping.is_set() or not store.get_match(match_id):
+                    raise RuntimeError("Exportación cancelada")
+
+            meta = broadcast.build_match_video(
+                video,
+                rep,
+                dest,
+                player_name=player_name,
+                rival_name=rival_name,
+                show_score=req.show_score,
+                progress=progress,
+                check_cancelled=check_cancelled,
+                tmp_root=tmp_root,
+            )
+            return meta | dict(filename=filename)
+
+        with export_lock:
+            existing_id = export_jobs.get(match_id)
+            existing = exports.get(existing_id) if existing_id else None
+            if existing and existing.status in ("queued", "running"):
+                return existing
+            dest.unlink(missing_ok=True)
+            job = exports.submit("export", work, "En cola para exportar el partido")
+            export_jobs[match_id] = job.job_id
+            return job
+
+    @app.get("/api/matches/{match_id}/export/status")
+    def export_match_status(match_id: str) -> dict:
+        from tt_data.pipeline import broadcast
+
+        match = get_match_or_404(match_id)
+        dest = store.match_dir(match_id) / "export.mp4"
+        with export_lock:
+            job_id = export_jobs.get(match_id)
+            job = exports.get(job_id) if job_id else None
+        ready = dest.is_file()
+        return dict(
+            job=job.model_dump() if job else None,
+            ready=ready,
+            filename=broadcast.export_filename(match.name) if ready else None,
+            size_bytes=dest.stat().st_size if ready else None,
+        )
+
+    @app.get("/api/matches/{match_id}/export")
+    def download_export_match(match_id: str) -> FileResponse:
+        from tt_data.pipeline import broadcast
+
+        match = get_match_or_404(match_id)
+        dest = store.match_dir(match_id) / "export.mp4"
+        if not dest.is_file():
+            raise HTTPException(404, "Todavía no se ha generado el vídeo editado")
+        return FileResponse(
+            dest,
+            media_type="video/mp4",
+            filename=broadcast.export_filename(match.name),
         )
 
     @app.get("/api/matches/{match_id}/frame")
