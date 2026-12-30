@@ -23,8 +23,6 @@ POSES_VERSION = 2
 # The same for where each rally starts and ends, worked out without the GPU.
 RALLIES_VERSION = 5
 POSE_EVERY = 0.09
-IDLE_POSE_EVERY = 1.0
-ACTIVE_POSE_PAD = 3.0
 BLOCK = 5
 SAME_STROKE = 0.15
 
@@ -84,57 +82,21 @@ def read_scores(path, board):
         return [], ["Marcador"]
 
 
-def active_windows(bounces, trail=(), pad=ACTIVE_POSE_PAD):
-    """Merged [start, end] intervals around active play (bounces, or trail if no bounces)."""
-    source = bounces if bounces else trail
-    spans = []
-    for item in source:
-        if isinstance(item, dict) and "time" in item:
-            t = item["time"]
-            spans.append((max(0.0, t - pad), t + pad))
-    if not spans:
-        return []
-    spans.sort()
-    merged = [spans[0]]
-    for a, b in spans[1:]:
-        prev_a, prev_b = merged[-1]
-        if a <= prev_b:
-            merged[-1] = (prev_a, max(prev_b, b))
-        else:
-            merged.append((a, b))
-    return merged
-
-
-def _next_pose_time(time, windows, win_idx):
-    """Dense sampling inside active ball windows, sparse during dead time."""
-    if windows is None:
-        return time + POSE_EVERY, 0
-    n = len(windows)
-    while win_idx < n and windows[win_idx][1] < time:
-        win_idx += 1
-    if win_idx < n and windows[win_idx][0] <= time <= windows[win_idx][1]:
-        return time + POSE_EVERY, win_idx
-    nxt = time + IDLE_POSE_EVERY
-    if win_idx < n and windows[win_idx][0] < nxt:
-        nxt = windows[win_idx][0]
-    return nxt, win_idx
-
-
 def _pack_people(people):
     return [[j and [round(j[0], 4), round(j[1], 4)] for j in p["joints"]] for p in people]
 
 
-def scan_poses(path, weights, right, duration, progress, windows=None):
-    """Extract poses in GPU batches; dense inside ``windows`` and sparse between points."""
-    skeletons, warnings = [], []
+def watcher(weights, right, duration, progress, skeletons, warnings):
+    """Batched pose sampler called during a single pass over the video.
+
+    Call ``sample.flush()`` after the video loop finishes to process any trailing batch.
+    """
+    due = told = 0.0
     network = pose.choose()
     batch_size = max(1, pose.BATCH)
     batch_times, batch_images = [], []
-    told = due = 0.0
-    win_idx = 0
 
     def flush():
-        nonlocal told
         if not batch_images or "Postura" in warnings:
             batch_times.clear()
             batch_images.clear()
@@ -148,14 +110,31 @@ def scan_poses(path, weights, right, duration, progress, windows=None):
             return
         for t, people in zip(batch_times, batch_people, strict=True):
             skeletons.append(dict(time=round(t, 3), people=_pack_people(people)))
-        last_t = batch_times[-1]
-        if last_t >= told:
-            told = last_t + 2
-            progress(min(0.98, last_t / max(duration, 1)))
         batch_times.clear()
         batch_images.clear()
 
-    capture = cv2.VideoCapture(str(path))
+    def sample(time, image):
+        nonlocal due, told
+        if time >= told:
+            told = time + 2
+            progress(min(0.98, time / max(duration, 1)))
+        if time < due or "Postura" in warnings:
+            return
+        due = time + POSE_EVERY
+        batch_times.append(time)
+        batch_images.append(image)
+        if len(batch_images) >= batch_size:
+            flush()
+
+    sample.flush = flush
+    return sample
+
+
+def pose_again(path, weights, config, duration, progress):
+    """Only the poses, as skeletons and warnings."""
+    skeletons, warnings = [], []
+    sample = watcher(weights, config[2], duration, progress, skeletons, warnings)
+    capture, due = cv2.VideoCapture(str(path)), 0.0
     try:
         while capture.grab():
             if "Postura" in warnings:
@@ -163,59 +142,28 @@ def scan_poses(path, weights, right, duration, progress, windows=None):
             time = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000
             if time < due:
                 continue
+            due = time + POSE_EVERY
             ok, image = capture.retrieve()
-            if not ok:
-                continue
-            due, win_idx = _next_pose_time(time, windows, win_idx)
-            batch_times.append(time)
-            batch_images.append(image)
-            if len(batch_images) >= batch_size:
-                flush()
-        flush()
+            if ok:
+                sample(time, image)
+        sample.flush()
     finally:
         capture.release()
     return skeletons, warnings
 
 
-def pose_again(path, weights, config, duration, progress, windows=None):
-    """Only the poses, as skeletons and warnings."""
-    return scan_poses(path, weights, config[2], duration, progress, windows=windows)
-
-
 def compute(path, weights, config, duration, progress):
     table, board, right = config
-    trail, warnings = [], []
-    told_ball = 0.0
-
-    def on_ball_time(time):
-        nonlocal told_ball
-        if time >= told_ball:
-            told_ball = time + 2
-            progress(min(0.45, 0.45 * time / max(duration, 1)))
+    skeletons, trail, warnings = [], [], []
+    sample = watcher(weights, right, duration, progress, skeletons, warnings)
 
     with ThreadPoolExecutor(max_workers=1) as reader:
-        # The scoreboard is read on the CPU while the GPU follows the ball and then poses.
+        # The scoreboard is read on the CPU while the GPU follows the ball and batched poses.
         reading = reader.submit(read_scores, path, board)
         bounces, learned = playback.track_ball(
-            path,
-            table,
-            0,
-            duration + 1,
-            weights / "utt-wasb.pt2",
-            None,
-            trail,
-            on_time=on_ball_time,
+            path, table, 0, duration + 1, weights / "utt-wasb.pt2", sample, trail
         )
-        windows = active_windows(bounces, trail) if learned else None
-        skeletons, pose_warnings = scan_poses(
-            path,
-            weights,
-            right,
-            duration,
-            lambda frac: progress(0.45 + 0.53 * frac),
-            windows=windows,
-        )
-        warnings += pose_warnings
+        sample.flush()
         if not learned:
             trail = playback.filter_events(trail, skeletons)
             bounces = playback.filter_events(bounces, skeletons)
@@ -266,8 +214,7 @@ def run(path, dest, weights, config, duration, progress, player=((), "near")):
         data |= compute(path, weights, config, duration, progress)
         _write(dest, data)
     if not _poses_current(data):
-        windows = active_windows(data.get("bounces", ()), data.get("trail", ()))
-        skeletons, unseen = pose_again(path, weights, config, duration, progress, windows=windows)
+        skeletons, unseen = pose_again(path, weights, config, duration, progress)
         warnings = [w for w in data["warnings"] if w != "Postura"] + unseen
         data = data | dict(poses_version=POSES_VERSION, warnings=warnings)
         data["poses"] = skeletons or data.get("poses", [])
