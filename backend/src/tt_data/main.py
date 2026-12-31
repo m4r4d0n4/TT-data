@@ -740,6 +740,7 @@ def create_app(
                 except Exception:  # noqa: BLE001
                     logger.warning("Could not load trail overlays for %s", match_id, exc_info=True)
 
+            scenes_dir = store.match_dir(match_id) / "scenes" if req.show_3d else None
             meta = broadcast.build_match_video(
                 video,
                 rep,
@@ -748,7 +749,9 @@ def create_app(
                 rival_name=rival_name,
                 show_score=req.show_score,
                 show_trail=req.show_trail,
+                show_3d=req.show_3d,
                 overlays=overlays,
+                scenes_dir=scenes_dir,
                 progress=progress,
                 check_cancelled=check_cancelled,
                 tmp_root=tmp_root,
@@ -852,6 +855,7 @@ def create_app(
                 except Exception:  # noqa: BLE001
                     logger.warning("Could not load trail overlays for %s", match_id, exc_info=True)
 
+            scenes_dir = store.match_dir(match_id) / "scenes" if req.show_3d else None
             meta = broadcast.build_highlights_video(
                 video,
                 rep,
@@ -863,7 +867,9 @@ def create_app(
                 show_score=req.show_score,
                 vertical=req.vertical,
                 show_trail=req.show_trail,
+                show_3d=req.show_3d,
                 overlays=overlays,
+                scenes_dir=scenes_dir,
                 progress=progress,
                 check_cancelled=check_cancelled,
                 tmp_root=tmp_root,

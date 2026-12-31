@@ -1,0 +1,1084 @@
+"""Cinematic 3D Bullet-Time transition renderer (pure NumPy + OpenCV, zero extra deps).
+
+Takes a match's stored 3D ``scenes/<rally>.json`` and ``bodies.json`` (or falls back to
+table + 3D ball trajectory) and renders a smooth Matrix-style camera orbit starting and
+ending at the exact real video camera pose so the transition morphs seamlessly out of
+and back into real 1080p footage.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+import wave
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+WIDTH = 152.5
+LENGTH = 274.0
+NET = 15.25
+FLOOR = -76.0
+CENTER = np.array([WIDTH * 0.5, 16.0, LENGTH * 0.5], dtype=np.float32)
+
+# Default timing for one 3D Bullet-Time moment inside a climax rally.
+MORPH_IN_SEC = 0.42
+ORBIT_SEC = 2.25
+MORPH_OUT_SEC = 0.42
+SLOW_MO_RATE = 0.14  # advances ~0.32 s of real rally flight across the 2.25 s orbit
+
+_BOLD_FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+)
+
+# Cloth palette (RGB) matching Scene3D.tsx + broadcast scorebug accents.
+_CLOTH_BASE_RGB = (
+    (217, 165, 131),  # 0: skin
+    (30, 201, 151),   # 1: shirt (replaced per player)
+    (35, 44, 58),     # 2: shorts
+    (232, 237, 242),  # 3: shoes / socks
+    (48, 36, 28),     # 4: hair
+    (244, 246, 248),  # 5: accents
+)
+SHIRT_ME_RGB = (30, 201, 151)      # emerald teal (matches scorebug green)
+SHIRT_RIVAL_RGB = (232, 118, 67)   # warm coral-orange (matches scorebug orange)
+
+
+@dataclass(frozen=True)
+class BodyMesh:
+    """Decoded skinned player mesh ready for fast vectorized LBS pose evaluation."""
+
+    vertices: np.ndarray        # (V, 3) float32 rest pose in Three.js (X, Y_up, Z) cm
+    faces: np.ndarray           # (F, 3) int32 triangle indices
+    bones: np.ndarray           # (V, 4) int32 bone indices
+    weights: np.ndarray         # (V, 4) float32 normalized weights
+    face_bgr: np.ndarray        # (F, 3) float32 base BGR color per triangle [0..255]
+    parents: tuple[int, ...]
+    offsets: np.ndarray         # (B, 3) float32 bone local offsets
+    inv_bind_pos: np.ndarray    # (B, 3) float32 negative bind world positions
+    root_bone: int
+    hand_bone: int
+    racket_verts: np.ndarray    # (RV, 3) float32 local hand-space racket mesh
+    racket_faces: np.ndarray    # (RF, 3) int32
+    racket_bgr: np.ndarray      # (RF, 3) float32
+
+
+@dataclass(frozen=True)
+class BulletTimePlan:
+    """Exact timing & 3D scene data for a rally's cinematic 3D Bullet-Time transition."""
+
+    rally_index: int
+    t_enter: float              # absolute video time where morph-in starts
+    t_resume: float             # absolute video time where real video resumes after orbit
+    scene: dict
+    bodies: dict[str, BodyMesh] | None
+    orbit_deg: float = 118.0
+
+
+def _vec(p: list[float] | tuple[float, float, float]) -> np.ndarray:
+    """Convert match world (x, y, z_up) cm to Three.js render coords (x, z_up, y)."""
+    return np.array([float(p[0]), float(p[2]), float(p[1])], dtype=np.float32)
+
+
+def _norm(v: np.ndarray) -> np.ndarray:
+    n = float(np.linalg.norm(v))
+    return v / n if n > 1e-8 else v
+
+
+def _smoothstep(u: float) -> float:
+    u = max(0.0, min(1.0, u))
+    return u * u * (3.0 - 2.0 * u)
+
+
+def _build_cylinder(
+    center: np.ndarray,
+    axis: np.ndarray,
+    radius: float,
+    height: float,
+    segments: int,
+    bgr: tuple[float, float, float],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Create a closed 3D cylinder mesh aligned with ``axis`` centered at ``center``."""
+    u = _norm(axis.astype(np.float32))
+    ref = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+    if abs(float(np.dot(u, ref))) > 0.92:
+        ref = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    t1 = _norm(np.cross(u, ref))
+    t2 = np.cross(u, t1)
+
+    angles = np.linspace(0.0, 2.0 * math.pi, segments, endpoint=False, dtype=np.float32)
+    ring = (
+        np.cos(angles)[:, None] * t1[None, :] + np.sin(angles)[:, None] * t2[None, :]
+    ) * radius
+    half = u * (height * 0.5)
+    top_c = center + half
+    bot_c = center - half
+    verts = np.vstack([top_c[None, :], bot_c[None, :], top_c + ring, bot_c + ring]).astype(
+        np.float32
+    )
+    faces: list[tuple[int, int, int]] = []
+    for i in range(segments):
+        j = (i + 1) % segments
+        ti, tj = 2 + i, 2 + j
+        bi, bj = 2 + segments + i, 2 + segments + j
+        faces.append((0, ti, tj))
+        faces.append((1, bj, bi))
+        faces.append((ti, bi, bj))
+        faces.append((ti, bj, tj))
+    f_arr = np.asarray(faces, dtype=np.int32)
+    c_arr = np.tile(np.asarray(bgr, dtype=np.float32), (len(f_arr), 1))
+    return verts, f_arr, c_arr
+
+
+def _build_box(
+    center: tuple[float, float, float],
+    size: tuple[float, float, float],
+    bgr: tuple[float, float, float],
+    subdiv_xz: tuple[int, int] = (1, 1),
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Create a 3D box mesh (with optional top-face grid subdivision for clean perspective)."""
+    cx, cy, cz = center
+    sx, sy, sz = size[0] * 0.5, size[1] * 0.5, size[2] * 0.5
+    nx, nz = subdiv_xz
+
+    verts: list[list[float]] = []
+    faces: list[tuple[int, int, int]] = []
+
+    # Subdivided top face (Y = cy + sy) for rock-solid near-plane clipping & shading
+    xs = np.linspace(cx - sx, cx + sx, nx + 1)
+    zs = np.linspace(cz - sz, cz + sz, nz + 1)
+    base_top = len(verts)
+    for iz in range(nz + 1):
+        for ix in range(nx + 1):
+            verts.append([float(xs[ix]), float(cy + sy), float(zs[iz])])
+    for iz in range(nz):
+        for ix in range(nx):
+            i0 = base_top + iz * (nx + 1) + ix
+            i1 = i0 + 1
+            i2 = i0 + (nx + 1)
+            i3 = i2 + 1
+            faces.append((i0, i2, i3))
+            faces.append((i0, i3, i1))
+
+    # Remaining 5 faces of the box
+    b = len(verts)
+    corners = [
+        [cx - sx, cy - sy, cz - sz],
+        [cx + sx, cy - sy, cz - sz],
+        [cx + sx, cy - sy, cz + sz],
+        [cx - sx, cy - sy, cz + sz],
+        [cx - sx, cy + sy, cz - sz],
+        [cx + sx, cy + sy, cz - sz],
+        [cx + sx, cy + sy, cz + sz],
+        [cx - sx, cy + sy, cz + sz],
+    ]
+    verts.extend(corners)
+    side_quads = (
+        (0, 1, 2, 3),  # bottom
+        (0, 4, 5, 1),  # far (-Z)
+        (2, 6, 7, 3),  # near (+Z)
+        (0, 3, 7, 4),  # left (-X)
+        (1, 5, 6, 2),  # right (+X)
+    )
+    for a, b0, c, d in side_quads:
+        faces.append((b + a, b + b0, b + c))
+        faces.append((b + a, b + c, b + d))
+
+    v_arr = np.asarray(verts, dtype=np.float32)
+    f_arr = np.asarray(faces, dtype=np.int32)
+    c_arr = np.tile(np.asarray(bgr, dtype=np.float32), (len(f_arr), 1))
+    return v_arr, f_arr, c_arr
+
+
+def decode_body(raw: dict, shirt_rgb: tuple[int, int, int]) -> BodyMesh:
+    """Decode one player entry from ``scenes/bodies.json`` into ready-to-skin arrays."""
+    packed = np.frombuffer(base64.b64decode(raw["vertices"]), dtype=np.uint16).reshape(-1, 3)
+    origin = np.asarray(raw["origin"], dtype=np.float32)
+    verts = packed.astype(np.float32) * (float(raw["size"]) / 65535.0) + origin
+    faces = np.frombuffer(base64.b64decode(raw["faces"]), dtype=np.uint16).reshape(-1, 3).astype(
+        np.int32
+    )
+    bones = np.frombuffer(base64.b64decode(raw["bones"]), dtype=np.uint8).reshape(-1, 4).astype(
+        np.int32
+    )
+    w_raw = np.frombuffer(base64.b64decode(raw["weights"]), dtype=np.uint8).reshape(-1, 4)
+    weights = w_raw.astype(np.float32) / 255.0
+    w_sum = weights.sum(axis=1, keepdims=True)
+    weights = np.where(w_sum > 1e-6, weights / np.maximum(w_sum, 1e-6), weights)
+
+    cloth = np.frombuffer(base64.b64decode(raw["cloth"]), dtype=np.uint8)
+    palette = list(_CLOTH_BASE_RGB)
+    palette[1] = shirt_rgb
+    pal_bgr = np.asarray([(b, g, r) for (r, g, b) in palette], dtype=np.float32)
+    vert_bgr = pal_bgr[np.clip(cloth, 0, len(pal_bgr) - 1)]
+    face_bgr = vert_bgr[faces].mean(axis=1)
+
+    parents = tuple(int(p) for p in raw["parents"])
+    offsets = np.asarray(raw["offsets"], dtype=np.float32)
+    n_bones = len(parents)
+    bind_pos = np.zeros((n_bones, 3), dtype=np.float32)
+    root_bone = 0
+    for i, p in enumerate(parents):
+        if p < 0:
+            root_bone = i
+            bind_pos[i] = offsets[i]
+        else:
+            bind_pos[i] = bind_pos[p] + offsets[i]
+
+    # Build 3D racket in hand-bone local space (red + black rubber blades + wooden handle)
+    rk = raw["racket"]
+    centre = np.asarray(rk["at"], dtype=np.float32)
+    grip = np.asarray(rk["grip"], dtype=np.float32)
+    normal = _norm(np.asarray(rk["normal"], dtype=np.float32))
+    v1, f1, c1 = _build_cylinder(centre + normal * 0.45, normal, 7.6, 0.9, 14, (56, 47, 201))
+    v2, f2, c2 = _build_cylinder(centre - normal * 0.45, normal, 7.6, 0.9, 14, (28, 24, 21))
+    way = centre - grip
+    h_len = float(np.linalg.norm(way)) + 3.0
+    v3, f3, c3 = _build_cylinder(grip + way * 0.4, way, 1.4, h_len, 8, (85, 138, 185))
+    rk_verts = np.vstack([v1, v2, v3])
+    rk_faces = np.vstack([f1, f2 + len(v1), f3 + len(v1) + len(v2)])
+    rk_bgr = np.vstack([c1, c2, c3])
+
+    return BodyMesh(
+        vertices=verts,
+        faces=faces,
+        bones=bones,
+        weights=weights,
+        face_bgr=face_bgr,
+        parents=parents,
+        offsets=offsets,
+        inv_bind_pos=-bind_pos,
+        root_bone=root_bone,
+        hand_bone=int(raw["hand"]),
+        racket_verts=rk_verts,
+        racket_faces=rk_faces,
+        racket_bgr=rk_bgr,
+    )
+
+
+def load_bodies(scenes_dir: Path) -> dict[str, BodyMesh] | None:
+    """Load decoded ``me`` and ``rival`` 3D bodies from ``scenes/bodies.json`` if available."""
+    path = scenes_dir / "bodies.json"
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if "me" not in raw or "rival" not in raw:
+            return None
+        return {
+            "me": decode_body(raw["me"], SHIRT_ME_RGB),
+            "rival": decode_body(raw["rival"], SHIRT_RIVAL_RGB),
+        }
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def load_scene(scenes_dir: Path, rally_index: int) -> dict | None:
+    """Load one rally's 3D scene JSON if present and valid."""
+    path = scenes_dir / f"{rally_index}.json"
+    if not path.is_file():
+        return None
+    try:
+        sc = json.loads(path.read_text(encoding="utf-8"))
+        if not sc.get("camera") or not sc.get("ball"):
+            return None
+        return sc
+    except (OSError, ValueError):
+        return None
+
+
+def _quat_to_mat(q: np.ndarray) -> np.ndarray:
+    """Convert quaternion array ``(..., 4)`` in ``[x, y, z, w]`` order to 3x3 rotation matrices."""
+    x, y, z, w = q[..., 0], q[..., 1], q[..., 2], q[..., 3]
+    n = np.sqrt(x * x + y * y + z * z + w * w)
+    n = np.where(n > 1e-8, n, 1.0)
+    x, y, z, w = x / n, y / n, z / n, w / n
+    m = np.empty(q.shape[:-1] + (3, 3), dtype=np.float32)
+    m[..., 0, 0] = 1.0 - 2.0 * (y * y + z * z)
+    m[..., 0, 1] = 2.0 * (x * y - z * w)
+    m[..., 0, 2] = 2.0 * (x * z + y * w)
+    m[..., 1, 0] = 2.0 * (x * y + z * w)
+    m[..., 1, 1] = 1.0 - 2.0 * (x * x + z * z)
+    m[..., 1, 2] = 2.0 * (y * z - x * w)
+    m[..., 2, 0] = 2.0 * (x * z - y * w)
+    m[..., 2, 1] = 2.0 * (y * z + x * w)
+    m[..., 2, 2] = 1.0 - 2.0 * (x * x + y * y)
+    return m
+
+
+def skin_body(
+    body: BodyMesh, movement: dict, frame_pos: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Evaluate posed 3D body vertices and 3D racket vertices at fractional frame ``frame_pos``."""
+    roots = movement["root"]
+    turns = movement["turns"]
+    n_frames = len(roots)
+    i = max(0, min(n_frames - 1, int(math.floor(frame_pos))))
+    k = min(n_frames - 1, i + 1)
+    frac = max(0.0, min(1.0, frame_pos - i))
+
+    n_bones = len(body.parents)
+    q0 = np.asarray(turns[i], dtype=np.float32).reshape(n_bones, 4)
+    q1 = np.asarray(turns[k], dtype=np.float32).reshape(n_bones, 4)
+    dots = (q0 * q1).sum(axis=1, keepdims=True)
+    q1 = np.where(dots < 0.0, -q1, q1)
+    q = (1.0 - frac) * q0 + frac * q1
+    rots = _quat_to_mat(q)
+
+    root_pos = (1.0 - frac) * np.asarray(roots[i], dtype=np.float32) + frac * np.asarray(
+        roots[k], dtype=np.float32
+    )
+
+    world_r = np.empty((n_bones, 3, 3), dtype=np.float32)
+    world_t = np.empty((n_bones, 3), dtype=np.float32)
+    for b, p in enumerate(body.parents):
+        if p < 0:
+            world_r[b] = rots[b]
+            world_t[b] = root_pos
+        else:
+            world_r[b] = world_r[p] @ rots[b]
+            world_t[b] = world_r[p] @ body.offsets[b] + world_t[p]
+
+    # Skin transform: skin_R = world_R, skin_t = world_R @ inv_bind_pos + world_t
+    skin_t = np.einsum("bij,bj->bi", world_r, body.inv_bind_pos) + world_t
+
+    # Vectorized 4-bone linear blend skinning (V, 3)
+    v = body.vertices
+    posed = np.zeros_like(v)
+    for slot in range(4):
+        bi = body.bones[:, slot]
+        w = body.weights[:, slot : slot + 1]
+        transformed = np.einsum("vij,vj->vi", world_r[bi], v) + skin_t[bi]
+        posed += w * transformed
+
+    # Transform racket vertices attached to hand bone
+    hr, ht = world_r[body.hand_bone], world_t[body.hand_bone]
+    rk_posed = body.racket_verts @ hr.T + ht
+    return posed, rk_posed
+
+
+def _ball_at(track: list, frame_pos: float) -> np.ndarray | None:
+    if not track:
+        return None
+    i = max(0, min(len(track) - 1, int(math.floor(frame_pos))))
+    k = min(len(track) - 1, i + 1)
+    p0, p1 = track[i], track[k]
+    if p0 is None or p1 is None:
+        return None
+    frac = max(0.0, min(1.0, frame_pos - i))
+    return (1.0 - frac) * _vec(p0) + frac * _vec(p1)
+
+
+def pick_bullet_time_plan(
+    scenes_dir: Path,
+    rally_indices: list[int],
+    clip_bounds: dict[int, tuple[float, float]],
+    shots_by_rally: dict[int, list[dict]],
+) -> BulletTimePlan | None:
+    """Pick the single most epic climax shot among the selected rallies for a 3D transition."""
+    bodies = load_bodies(scenes_dir)
+    best: tuple[float, BulletTimePlan] | None = None
+
+    for rank_pos, r_idx in enumerate(rally_indices):
+        sc = load_scene(scenes_dir, r_idx)
+        if sc is None:
+            continue
+        c_start, c_end = clip_bounds.get(r_idx, (0.0, 0.0))
+        events = sc.get("events") or []
+        flights = sc.get("flights") or []
+        r_shots = shots_by_rally.get(r_idx, [])
+        me_side = sc.get("me")
+        # Need enough clip runway before morph-in and after resume for a clean transition.
+        t_min = max(c_start + 0.85, float(sc["start"]) + 0.55)
+        t_max = min(c_end - 0.85, float(sc["end"]) - 0.45)
+        if t_max <= t_min:
+            continue
+
+        slow_span = ORBIT_SEC * SLOW_MO_RATE
+        for ev_i, ev in enumerate(events):
+            if ev.get("kind") != "hit":
+                continue
+            t_hit = float(ev["time"])
+            if not (t_min <= t_hit <= t_max - slow_span):
+                continue
+            if ev_i < len(flights) and flights[ev_i] != "seen":
+                continue
+            # Prefer climax hits: late in rally, user's shot, high speed, top-ranked rally.
+            progress = (t_hit - c_start) / max(1.0, c_end - c_start)
+            score = progress * 4.0
+            if ev.get("side") == me_side:
+                score += 2.2
+            if sc.get("quality") == "good":
+                score += 2.5
+            if rank_pos == 0:
+                score += 2.0
+            # Boost fast or topspin shots
+            near_shot = min(
+                r_shots,
+                key=lambda s: abs(float(s["time"]) - t_hit),
+                default=None,
+            )
+            if near_shot and abs(float(near_shot["time"]) - t_hit) < 0.25:
+                spd = near_shot.get("speed") or 0
+                score += min(3.0, spd / 28.0)
+                if near_shot.get("spin") == "top":
+                    score += 1.4
+
+            # Enter slightly before contact so we witness the strike + net crossing in slow-mo.
+            t_enter = max(c_start + 0.55, t_hit - 0.04)
+            t_resume = min(c_end - 0.45, t_enter + slow_span)
+            if t_resume <= t_enter + 0.08:
+                continue
+
+            plan = BulletTimePlan(
+                rally_index=r_idx,
+                t_enter=t_enter,
+                t_resume=t_resume,
+                scene=sc,
+                bodies=bodies,
+            )
+            if best is None or score > best[0]:
+                best = (score, plan)
+
+    return best[1] if best else None
+
+
+def _make_studio_backdrop(width: int, height: int) -> np.ndarray:
+    """Create a rich dark broadcast arena gradient with a soft overhead spotlight."""
+    ys = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
+    xs = np.linspace(-1.0, 1.0, width, dtype=np.float32)[None, :]
+    # Deep broadcast navy vertical gradient (BGR)
+    top = np.array([34.0, 21.0, 12.0], dtype=np.float32)
+    bot = np.array([58.0, 38.0, 20.0], dtype=np.float32)
+    grad = top * (1.0 - ys[..., None]) + bot * ys[..., None]
+    grad = np.broadcast_to(grad, (height, width, 3)).copy()
+    # Soft radial arena spotlight centered on the table area
+    r2 = (xs * 0.95) ** 2 + ((ys - 0.52) * 1.45) ** 2
+    spot = np.exp(-r2 * 2.2) * 26.0
+    grad[..., 0] += spot * 1.25
+    grad[..., 1] += spot * 0.90
+    grad[..., 2] += spot * 0.55
+    return np.clip(grad, 0, 255).astype(np.uint8)
+
+
+def _static_table_geometry() -> tuple[
+    tuple[np.ndarray, np.ndarray, np.ndarray],
+    tuple[np.ndarray, np.ndarray, np.ndarray],
+]:
+    """Build static 3D table under-structure (legs + apron) and blue table top separately."""
+    x_mid, z_mid = WIDTH * 0.5, LENGTH * 0.5
+    under_parts = [
+        # Dark slate under-frame apron (sits cleanly below the 2.5 cm top slab)
+        _build_box((x_mid, -7.5, z_mid), (WIDTH - 24.0, 6.0, LENGTH - 32.0), (36, 28, 20)),
+    ]
+    for lx in (16.0, WIDTH - 16.0):
+        for lz in (36.0, LENGTH - 36.0):
+            under_parts.append(
+                _build_box((lx, FLOOR * 0.5 - 2.0, lz), (5.5, -FLOOR - 4.0, 5.5), (44, 34, 24))
+            )
+    vs, fs, cs = [], [], []
+    offset = 0
+    for v, f, c in under_parts:
+        vs.append(v)
+        fs.append(f + offset)
+        cs.append(c)
+        offset += len(v)
+    under = (np.vstack(vs), np.vstack(fs), np.vstack(cs))
+    # Deep WTT broadcast blue table top (subdivided 4x6 for clean perspective)
+    top = _build_box((x_mid, -1.25, z_mid), (WIDTH, 2.5, LENGTH), (168, 82, 34), subdiv_xz=(4, 6))
+    return under, top
+
+
+_TABLE_UNDER, _TABLE_TOP = _static_table_geometry()
+
+
+def _project_points(
+    pts: np.ndarray,
+    cam_pos: np.ndarray,
+    right: np.ndarray,
+    up: np.ndarray,
+    forward: np.ndarray,
+    fov_deg: float,
+    width: int,
+    height: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Project (N, 3) points in Three.js coords to pixel (px, py) and depth cz."""
+    d = pts - cam_pos[None, :]
+    cx = d @ right
+    cy = d @ up
+    cz = d @ forward
+    fy = (height * 0.5) / math.tan(math.radians(fov_deg) * 0.5)
+    safe_z = np.where(cz > 1e-3, cz, 1e-3)
+    px = width * 0.5 + fy * (cx / safe_z)
+    py = height * 0.5 - fy * (cy / safe_z)
+    return np.stack([px, py], axis=-1), cz
+
+
+def _camera_basis(
+    cam_pos: np.ndarray, forward: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    fwd = _norm(forward)
+    world_up = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+    right = _norm(np.cross(fwd, world_up))
+    up = np.cross(right, fwd)
+    return right, up, fwd
+
+
+def _draw_floor_and_grid(
+    canvas: np.ndarray,
+    cam_pos: np.ndarray,
+    right: np.ndarray,
+    up: np.ndarray,
+    forward: np.ndarray,
+    fov_deg: float,
+) -> None:
+    """Draw a sleek dark-teal arena floor with subtle perspective broadcast lines."""
+    h, w = canvas.shape[:2]
+    x0, x1 = WIDTH * 0.5 - 680.0, WIDTH * 0.5 + 680.0
+    z0, z1 = LENGTH * 0.5 - 760.0, LENGTH * 0.5 + 760.0
+    # Draw subdivided floor tiles (10x10) so quads stay cleanly in front of the camera
+    xs = np.linspace(x0, x1, 11, dtype=np.float32)
+    zs = np.linspace(z0, z1, 11, dtype=np.float32)
+    grid_pts = np.array(
+        [[x, FLOOR, z] for z in zs for x in xs],
+        dtype=np.float32,
+    )
+    uv, cz = _project_points(grid_pts, cam_pos, right, up, forward, fov_deg, w, h)
+    uv_g = uv.reshape(11, 11, 2)
+    cz_g = cz.reshape(11, 11)
+
+    floor_col = (52, 42, 22)  # sleek dark teal-slate court floor
+    for iz in range(10):
+        for ix in range(10):
+            z_quad = (cz_g[iz, ix], cz_g[iz, ix + 1], cz_g[iz + 1, ix + 1], cz_g[iz + 1, ix])
+            if min(z_quad) <= 10.0:
+                continue
+            poly = np.round(
+                [uv_g[iz, ix], uv_g[iz, ix + 1], uv_g[iz + 1, ix + 1], uv_g[iz + 1, ix]]
+            ).astype(np.int32)
+            cv2.fillConvexPoly(canvas, poly, floor_col)
+
+    # Subtle arena court lines on floor
+    line_col = (74, 62, 36)
+    for iz in range(11):
+        for ix in range(10):
+            if cz_g[iz, ix] > 10.0 and cz_g[iz, ix + 1] > 10.0:
+                p1 = tuple(np.round(uv_g[iz, ix]).astype(int))
+                p2 = tuple(np.round(uv_g[iz, ix + 1]).astype(int))
+                cv2.line(canvas, p1, p2, line_col, 1, cv2.LINE_AA)
+    for ix in range(11):
+        for iz in range(10):
+            if cz_g[iz, ix] > 10.0 and cz_g[iz + 1, ix] > 10.0:
+                p1 = tuple(np.round(uv_g[iz, ix]).astype(int))
+                p2 = tuple(np.round(uv_g[iz + 1, ix]).astype(int))
+                cv2.line(canvas, p1, p2, line_col, 1, cv2.LINE_AA)
+
+    # Soft dark shadow under the table on the floor
+    sh_pts = np.array(
+        [
+            [-10.0, FLOOR + 0.3, -10.0],
+            [WIDTH + 10.0, FLOOR + 0.3, -10.0],
+            [WIDTH + 10.0, FLOOR + 0.3, LENGTH + 10.0],
+            [-10.0, FLOOR + 0.3, LENGTH + 10.0],
+        ],
+        dtype=np.float32,
+    )
+    sh_uv, sh_z = _project_points(sh_pts, cam_pos, right, up, forward, fov_deg, w, h)
+    if float(sh_z.min()) > 10.0:
+        layer = canvas.copy()
+        cv2.fillConvexPoly(layer, np.round(sh_uv).astype(np.int32), (14, 12, 8))
+        cv2.addWeighted(layer, 0.48, canvas, 0.52, 0.0, dst=canvas)
+
+
+def _draw_triangles(
+    canvas: np.ndarray,
+    verts: np.ndarray,
+    faces: np.ndarray,
+    face_bgr: np.ndarray,
+    cam_pos: np.ndarray,
+    right: np.ndarray,
+    up: np.ndarray,
+    forward: np.ndarray,
+    fov_deg: float,
+    *,
+    cull_backfaces: bool = True,
+) -> None:
+    """Fast vectorized 3D directional + rim shaded Painter's algorithm rasterizer."""
+    h, w = canvas.shape[:2]
+    uv, cz = _project_points(verts, cam_pos, right, up, forward, fov_deg, w, h)
+
+    f_z = cz[faces]
+    in_front = f_z.min(axis=1) > 10.0
+    if not np.any(in_front):
+        return
+
+    faces_vis = faces[in_front]
+    bgr_vis = face_bgr[in_front]
+    z_vis = f_z[in_front]
+
+    tri_uv = uv[faces_vis]  # (K, 3, 2)
+    # Screen-space bounding box frustum cull
+    on_screen = (
+        (tri_uv[:, :, 0].max(axis=1) >= -4.0)
+        & (tri_uv[:, :, 0].min(axis=1) <= w + 4.0)
+        & (tri_uv[:, :, 1].max(axis=1) >= -4.0)
+        & (tri_uv[:, :, 1].min(axis=1) <= h + 4.0)
+    )
+    if not np.any(on_screen):
+        return
+    faces_vis = faces_vis[on_screen]
+    bgr_vis = bgr_vis[on_screen]
+    z_vis = z_vis[on_screen]
+    tri_uv = tri_uv[on_screen]
+
+    # Compute 3D face normals and view vectors
+    v0 = verts[faces_vis[:, 0]]
+    v1 = verts[faces_vis[:, 1]]
+    v2 = verts[faces_vis[:, 2]]
+    nrm = np.cross(v1 - v0, v2 - v0)
+    n_len = np.linalg.norm(nrm, axis=1, keepdims=True)
+    valid = n_len[:, 0] > 1e-6
+    if not np.any(valid):
+        return
+    nrm = nrm[valid] / n_len[valid]
+    bgr_vis = bgr_vis[valid]
+    z_vis = z_vis[valid]
+    tri_uv = tri_uv[valid]
+    cent = (v0[valid] + v1[valid] + v2[valid]) * (1.0 / 3.0)
+
+    view_dir = cam_pos[None, :] - cent
+    v_len = np.linalg.norm(view_dir, axis=1, keepdims=True)
+    view_dir = view_dir / np.maximum(v_len, 1e-6)
+    ndotv = (nrm * view_dir).sum(axis=1)
+
+    if cull_backfaces:
+        # Keep faces oriented toward the camera; flip if winding is inverted
+        front_mask = ndotv > -0.05
+        if np.count_nonzero(front_mask) < len(ndotv) * 0.15:
+            nrm = -nrm
+            ndotv = -ndotv
+            front_mask = ndotv > -0.05
+        nrm = nrm[front_mask]
+        ndotv = np.clip(ndotv[front_mask], 0.0, 1.0)
+        bgr_vis = bgr_vis[front_mask]
+        z_vis = z_vis[front_mask]
+        tri_uv = tri_uv[front_mask]
+    else:
+        nrm = np.where(ndotv[:, None] < 0.0, -nrm, nrm)
+        ndotv = np.abs(ndotv)
+
+    if len(tri_uv) == 0:
+        return
+
+    # Studio 3-point lighting: key light + hemisphere sky/floor + crisp rim highlight
+    key_dir = _norm(np.array([0.45, 0.82, 0.35], dtype=np.float32))
+    fill_dir = _norm(np.array([-0.55, 0.45, -0.45], dtype=np.float32))
+    diff_key = np.clip(nrm @ key_dir, 0.0, 1.0)
+    diff_fill = np.clip(nrm @ fill_dir, 0.0, 1.0)
+    hemi = 0.5 + 0.5 * nrm[:, 1]
+    intensity = 0.28 + 0.22 * hemi + 0.58 * diff_key + 0.20 * diff_fill
+    rim = np.power(np.clip(1.0 - ndotv, 0.0, 1.0), 2.8) * 38.0
+
+    shaded = np.empty_like(bgr_vis)
+    shaded[:, 0] = np.clip(bgr_vis[:, 0] * intensity + rim * 1.15, 0, 255)
+    shaded[:, 1] = np.clip(bgr_vis[:, 1] * intensity + rim * 0.95, 0, 255)
+    shaded[:, 2] = np.clip(bgr_vis[:, 2] * intensity + rim * 0.70, 0, 255)
+
+    # Depth sort back-to-front (Painter's algorithm)
+    order = np.argsort(-z_vis.mean(axis=1))
+    polys = np.round(tri_uv[order]).astype(np.int32)
+    cols = shaded[order].astype(np.uint8).tolist()
+    for poly, col in zip(polys, cols, strict=True):
+        cv2.fillConvexPoly(canvas, poly, col)
+
+
+def _draw_table_lines_and_bounces(
+    canvas: np.ndarray,
+    scene: dict,
+    t_scene: float,
+    cam_pos: np.ndarray,
+    right: np.ndarray,
+    up: np.ndarray,
+    forward: np.ndarray,
+    fov_deg: float,
+) -> None:
+    """Draw crisp white lines on the 3D table surface and illuminated recent bounce rings."""
+    h, w = canvas.shape[:2]
+    scale = max(0.6, min(1.8, h / 1080.0))
+    y_top = 0.15
+    segments = (
+        ([0.0, y_top, 0.0], [WIDTH, y_top, 0.0]),
+        ([WIDTH, y_top, 0.0], [WIDTH, y_top, LENGTH]),
+        ([WIDTH, y_top, LENGTH], [0.0, y_top, LENGTH]),
+        ([0.0, y_top, LENGTH], [0.0, y_top, 0.0]),
+        ([WIDTH * 0.5, y_top, 0.0], [WIDTH * 0.5, y_top, LENGTH]),
+    )
+    for a, b in segments:
+        pts = np.linspace(a, b, 10, dtype=np.float32)
+        uv, cz = _project_points(pts, cam_pos, right, up, forward, fov_deg, w, h)
+        for i in range(len(pts) - 1):
+            if cz[i] > 10.0 and cz[i + 1] > 10.0:
+                p1 = tuple(np.round(uv[i]).astype(int))
+                p2 = tuple(np.round(uv[i + 1]).astype(int))
+                thick = max(1, int(round(2.4 * scale))) if a[0] != WIDTH * 0.5 else max(
+                    1, int(round(1.3 * scale))
+                )
+                cv2.line(canvas, p1, p2, (245, 248, 252), thick, cv2.LINE_AA)
+
+    # Illuminated recent bounce rings on the 3D table surface
+    angles = np.linspace(0.0, 2.0 * math.pi, 25, dtype=np.float32)
+    for ev in scene.get("events") or ():
+        if ev.get("kind") != "bounce" or not ev.get("at"):
+            continue
+        age = t_scene - float(ev["time"])
+        if not (0.0 <= age <= 1.2):
+            continue
+        bx, by_w, _ = ev["at"]
+        rad = 4.5 + 8.0 * min(1.0, age / 0.5)
+        alpha = (1.0 - age / 1.2) * 0.85
+        ring3 = np.stack(
+            [
+                bx + np.cos(angles) * rad,
+                np.full_like(angles, 0.35),
+                by_w + np.sin(angles) * rad,
+            ],
+            axis=-1,
+        )
+        uv, cz = _project_points(ring3, cam_pos, right, up, forward, fov_deg, w, h)
+        if float(cz.min()) <= 10.0:
+            continue
+        layer = canvas.copy()
+        pts_i = np.round(uv).astype(np.int32).reshape(-1, 1, 2)
+        cv2.polylines(
+            layer,
+            [pts_i],
+            isClosed=True,
+            color=(75, 196, 255),
+            thickness=max(2, int(round(3.0 * scale))),
+            lineType=cv2.LINE_AA,
+        )
+        cv2.addWeighted(layer, alpha, canvas, 1.0 - alpha, 0.0, dst=canvas)
+
+
+def _draw_net(
+    canvas: np.ndarray,
+    cam_pos: np.ndarray,
+    right: np.ndarray,
+    up: np.ndarray,
+    forward: np.ndarray,
+    fov_deg: float,
+) -> None:
+    """Draw translucent 3D net mesh with crisp white top tape & posts."""
+    h, w = canvas.shape[:2]
+    scale = max(0.6, min(1.8, h / 1080.0))
+    z_net = LENGTH * 0.5
+    x0, x1 = -15.25, WIDTH + 15.25
+    quad = np.array(
+        [[x0, 0.0, z_net], [x1, 0.0, z_net], [x1, NET, z_net], [x0, NET, z_net]],
+        dtype=np.float32,
+    )
+    uv, cz = _project_points(quad, cam_pos, right, up, forward, fov_deg, w, h)
+    if float(cz.min()) <= 10.0:
+        return
+    layer = canvas.copy()
+    cv2.fillConvexPoly(layer, np.round(uv).astype(np.int32), (26, 22, 18))
+    cv2.addWeighted(layer, 0.52, canvas, 0.48, 0.0, dst=canvas)
+
+    # White top tape
+    top_pts = np.linspace([x0, NET, z_net], [x1, NET, z_net], 12, dtype=np.float32)
+    t_uv, t_z = _project_points(top_pts, cam_pos, right, up, forward, fov_deg, w, h)
+    for i in range(len(top_pts) - 1):
+        if t_z[i] > 10.0 and t_z[i + 1] > 10.0:
+            cv2.line(
+                canvas,
+                tuple(np.round(t_uv[i]).astype(int)),
+                tuple(np.round(t_uv[i + 1]).astype(int)),
+                (250, 252, 255),
+                max(2, int(round(3.0 * scale))),
+                cv2.LINE_AA,
+            )
+
+
+def _draw_ball_and_3d_ribbon(
+    canvas: np.ndarray,
+    scene: dict,
+    frame_pos: float,
+    cam_pos: np.ndarray,
+    right: np.ndarray,
+    up: np.ndarray,
+    forward: np.ndarray,
+    fov_deg: float,
+) -> None:
+    """Draw a glowing 3D comet trajectory ribbon and illuminated 3D ball sphere."""
+    h, w = canvas.shape[:2]
+    scale = max(0.6, min(1.8, h / 1080.0))
+    track = scene.get("ball") or []
+    fps = float(scene.get("fps") or 30.0)
+    span_frames = int(round(0.65 * fps))
+    steps = 36
+
+    pts3: list[np.ndarray] = []
+    ages: list[float] = []
+    for s in range(steps + 1):
+        frac = s / steps
+        fp = frame_pos - (1.0 - frac) * span_frames
+        if fp < 0.0:
+            continue
+        p = _ball_at(track, fp)
+        if p is not None:
+            pts3.append(p)
+            ages.append(frac)
+
+    if len(pts3) >= 2:
+        arr3 = np.asarray(pts3, dtype=np.float32)
+        uv, cz = _project_points(arr3, cam_pos, right, up, forward, fov_deg, w, h)
+        glow = canvas.copy()
+        core = canvas.copy()
+        for i in range(len(arr3) - 1):
+            if cz[i] <= 10.0 or cz[i + 1] <= 10.0:
+                continue
+            p1 = tuple(np.round(uv[i]).astype(int))
+            p2 = tuple(np.round(uv[i + 1]).astype(int))
+            age = ages[i + 1]
+            # Perspective thickness scaling by distance
+            dist_k = max(0.55, min(2.2, 520.0 / float(cz[i + 1])))
+            w_g = max(2, int(round((2.5 + 11.0 * age) * scale * dist_k)))
+            w_c = max(1, int(round((1.0 + 4.5 * age) * scale * dist_k)))
+            # Warm golden-amber broadcast comet ribbon
+            cv2.line(glow, p1, p2, (55, 195, 255), w_g, cv2.LINE_AA)
+            cv2.line(core, p1, p2, (255, 255, 255), w_c, cv2.LINE_AA)
+        cv2.addWeighted(glow, 0.48, canvas, 0.52, 0.0, dst=canvas)
+        cv2.addWeighted(core, 0.80, canvas, 0.20, 0.0, dst=canvas)
+
+    cur = _ball_at(track, frame_pos)
+    if cur is not None:
+        uv, cz = _project_points(cur[None, :], cam_pos, right, up, forward, fov_deg, w, h)
+        if cz[0] > 10.0:
+            fy = (h * 0.5) / math.tan(math.radians(fov_deg) * 0.5)
+            rad = max(4, int(round(max(2.6 * fy / float(cz[0]), 4.0 * scale))))
+            bc = tuple(np.round(uv[0]).astype(int))
+            # Soft outer halo around the ball
+            halo = canvas.copy()
+            cv2.circle(halo, bc, int(round(rad * 2.2)), (70, 215, 255), -1, cv2.LINE_AA)
+            cv2.addWeighted(halo, 0.35, canvas, 0.65, 0.0, dst=canvas)
+            cv2.circle(canvas, bc, rad, (255, 255, 255), -1, cv2.LINE_AA)
+
+
+def render_3d_badge(video_height: int = 1080) -> np.ndarray:
+    """Render a minimal frosted ``3D REPLAY`` RGBA pill (no speed/spin text)."""
+    scale = min(2.0, max(0.55, video_height / 1080.0))
+    ss = 2
+    k = scale * ss
+
+    def px(v: float) -> int:
+        return max(1, int(round(v * k)))
+
+    font = None
+    for p in _BOLD_FONT_CANDIDATES:
+        if Path(p).is_file():
+            try:
+                font = ImageFont.truetype(p, size=px(16))
+                break
+            except OSError:
+                continue
+    if font is None:
+        try:
+            font = ImageFont.load_default(size=px(16))
+        except TypeError:
+            font = ImageFont.load_default()
+
+    label = "3D REPLAY"
+    probe = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    tw = probe.textbbox((0, 0), label, font=font)[2]
+    pad_x = px(14)
+    dot_r = px(5)
+    gap = px(9)
+    pill_h = px(36)
+    total_w = pad_x + dot_r * 2 + gap + tw + pad_x
+
+    img = Image.new("RGBA", (total_w, pill_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle(
+        (0, 0, total_w - 1, pill_h - 1),
+        radius=pill_h // 2,
+        fill=(14, 19, 27, 215),
+        outline=(56, 189, 248, 120),
+        width=max(1, px(1.5)),
+    )
+    cy = pill_h // 2
+    draw.ellipse((pad_x, cy - dot_r, pad_x + dot_r * 2, cy + dot_r), fill=(56, 189, 248, 255))
+    draw.text(
+        (pad_x + dot_r * 2 + gap, cy),
+        label,
+        fill=(241, 245, 249, 255),
+        font=font,
+        anchor="lm",
+    )
+    return np.asarray(
+        img.resize((max(1, total_w // ss), max(1, pill_h // ss)), Image.Resampling.LANCZOS),
+        dtype=np.uint8,
+    )
+
+
+def render_3d_frame(
+    scene: dict,
+    bodies: dict[str, BodyMesh] | None,
+    t_scene: float,
+    cam_pos: np.ndarray,
+    cam_forward: np.ndarray,
+    fov_deg: float,
+    width: int,
+    height: int,
+    backdrop: np.ndarray,
+) -> np.ndarray:
+    """Render one full 1080p 3D arena frame (table, net, skinned players, rackets & 3D ball)."""
+    canvas = backdrop.copy()
+    right, up, fwd = _camera_basis(cam_pos, cam_forward)
+
+    _draw_floor_and_grid(canvas, cam_pos, right, up, fwd, fov_deg)
+
+    fps = float(scene.get("fps") or 30.0)
+    frame_pos = max(0.0, (t_scene - float(scene["start"])) * fps)
+
+    # Assemble opaque 3D meshes: table under-frame, table top, and both skinned players + rackets
+    me_side = scene.get("me") or "near"
+    players_data = scene.get("players") or {}
+
+    far_meshes: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    near_meshes: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    if bodies is not None:
+        for side in ("far", "near"):
+            mv = players_data.get(side)
+            if not mv or not mv.get("root"):
+                continue
+            body_key = "me" if side == me_side else "rival"
+            bm = bodies[body_key]
+            pv, rv = skin_body(bm, mv, frame_pos)
+            entry = [
+                (pv, bm.faces, bm.face_bgr),
+                (rv, bm.racket_faces, bm.racket_bgr),
+            ]
+            if side == "far":
+                far_meshes.extend(entry)
+            else:
+                near_meshes.extend(entry)
+
+    # Determine which side of the net (Z = LENGTH/2) is farther from the camera
+    cam_on_near = float(cam_pos[2]) >= LENGTH * 0.5
+    back_side = far_meshes if cam_on_near else near_meshes
+    front_side = near_meshes if cam_on_near else far_meshes
+
+    def _merge(items: list[tuple[np.ndarray, np.ndarray, np.ndarray]]):
+        vs, fs, cs = [], [], []
+        off = 0
+        for v, f, c in items:
+            vs.append(v)
+            fs.append(f + off)
+            cs.append(c)
+            off += len(v)
+        return np.vstack(vs), np.vstack(fs), np.vstack(cs)
+
+    # 1. Back-side player (behind the table)
+    if back_side:
+        bv, bf, bc = _merge(back_side)
+        _draw_triangles(canvas, bv, bf, bc, cam_pos, right, up, fwd, fov_deg, cull_backfaces=True)
+
+    # 2. Table under-structure (legs & apron), then blue table top + white lines & bounce rings
+    uv_u, uf_u, uc_u = _TABLE_UNDER
+    _draw_triangles(canvas, uv_u, uf_u, uc_u, cam_pos, right, up, fwd, fov_deg, cull_backfaces=True)
+    uv_t, uf_t, uc_t = _TABLE_TOP
+    _draw_triangles(canvas, uv_t, uf_t, uc_t, cam_pos, right, up, fwd, fov_deg, cull_backfaces=True)
+    _draw_table_lines_and_bounces(canvas, scene, t_scene, cam_pos, right, up, fwd, fov_deg)
+
+    # 3. Translucent net across the middle of the table
+    _draw_net(canvas, cam_pos, right, up, fwd, fov_deg)
+
+    # 4. Front-side player draws cleanly over the table & net
+    if front_side:
+        fv, ff, fc = _merge(front_side)
+        _draw_triangles(canvas, fv, ff, fc, cam_pos, right, up, fwd, fov_deg, cull_backfaces=True)
+
+    # 5. Glowing 3D ball trajectory ribbon & sphere on top so the ball always pops clearly
+    _draw_ball_and_3d_ribbon(canvas, scene, frame_pos, cam_pos, right, up, fwd, fov_deg)
+    return canvas
+
+
+def orbit_camera_pose(
+    scene_cam: dict,
+    orbit_frac: float,
+    orbit_deg: float = 118.0,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Compute smooth Matrix-style camera orbit starting & ending at exact real video camera."""
+    pos0 = _vec(scene_cam["position"])
+    fwd0 = _norm(_vec(scene_cam["forward"]))
+    fov0 = float(scene_cam.get("fov") or 40.0)
+
+    # Exact point the real camera looks at near table depth, so target0 -> CENTER never drifts off.
+    dist0 = max(120.0, float(np.dot(CENTER - pos0, fwd0)))
+    target0 = pos0 + fwd0 * dist0
+
+    # sin(pi * smoothstep(u)) starts at 0, peaks at 1 in the middle, returns smoothly to 0!
+    sweep = math.sin(math.pi * _smoothstep(orbit_frac))
+    theta = math.radians(orbit_deg) * sweep
+    rel = pos0 - CENTER
+    # Rotate horizontally around Y axis (up) through table CENTER
+    c, s = math.cos(theta), math.sin(theta)
+    rot_rel = np.array(
+        [
+            rel[0] * c - rel[2] * s,
+            rel[1],
+            rel[0] * s + rel[2] * c,
+        ],
+        dtype=np.float32,
+    )
+    # Slight heroic push-in & elevation settle during peak orbit for cinematic drama
+    zoom = 1.0 - 0.26 * sweep
+    rot_rel = rot_rel * zoom
+    rot_rel[1] = rot_rel[1] * (1.0 - 0.10 * sweep) + 22.0 * sweep
+    pos = CENTER + rot_rel
+
+    target = (1.0 - sweep) * target0 + sweep * CENTER
+    fwd = _norm(target - pos)
+    fov = fov0 * (1.0 - 0.06 * sweep)
+    return pos, fwd, fov
+
+
+def write_bullet_time_audio(path: Path, duration_sec: float, sample_rate: int = 48000) -> None:
+    """Synthesize a subtle, tasteful cinema slow-mo whoosh + soft low ambient bed (stereo WAV)."""
+    n = max(1, int(round(duration_sec * sample_rate)))
+    t = np.linspace(0.0, duration_sec, n, endpoint=False, dtype=np.float32)
+
+    # Gentle deep sub-bass pad (55 Hz + 82.4 Hz) with smooth fade-in/out envelope
+    env = np.minimum(1.0, t / 0.35) * np.minimum(1.0, (duration_sec - t) / 0.35)
+    pad = (
+        0.55 * np.sin(2.0 * math.pi * 55.0 * t)
+        + 0.30 * np.sin(2.0 * math.pi * 82.4 * t)
+        + 0.15 * np.sin(2.0 * math.pi * 110.0 * t)
+    ) * env
+
+    # Subtle filtered air whoosh at morph-in and morph-out transitions
+    rng = np.random.default_rng(42)
+    noise = rng.standard_normal(n).astype(np.float32)
+    # Cheap 1-pole low-pass via cumulative smoothing (kernel ~ 40 samples -> silky air sound)
+    kernel = np.hanning(65).astype(np.float32)
+    kernel /= kernel.sum()
+    soft_air = np.convolve(noise, kernel, mode="same")
+    whoosh_in = np.exp(-((t - 0.28) / 0.18) ** 2)
+    whoosh_out = np.exp(-((t - (duration_sec - 0.28)) / 0.18) ** 2)
+    whoosh = soft_air * (whoosh_in + whoosh_out) * 1.4
+
+    sig = (pad * 0.11 + whoosh * 0.16).clip(-0.85, 0.85)
+    pcm = (sig * 32767.0).astype(np.int16)
+    stereo = np.column_stack([pcm, pcm]).ravel()
+
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(stereo.tobytes())

@@ -487,3 +487,87 @@ def test_overlay_3d_story_projection_skips_wrong_segments_and_behind_camera():
     frame_wrong = np.zeros((360, 640, 3), dtype=np.uint8)
     overlay.draw_ball_trail(frame_wrong, ov, 1.95)
     assert int(np.count_nonzero(frame_wrong)) == 0
+
+
+def test_scene3d_bullet_time_plan_render_and_export(tmp_path):
+    import json
+    import wave
+
+    from tt_data.pipeline import scene3d
+
+    src = tmp_path / "match.mp4"
+    _make_video(src, seconds=6.0, fps=20, width=320, height=180, with_audio=True)
+
+    scenes_dir = tmp_path / "scenes"
+    scenes_dir.mkdir()
+    fps = 20.0
+    n_ball = int(4.0 * fps)
+    ball = [
+        [
+            76.0 + 20.0 * np.sin(i / 6.0),
+            30.0 + (i / n_ball) * 210.0,
+            22.0 + 18.0 * abs(np.sin(i / 5.0)),
+        ]
+        for i in range(n_ball)
+    ]
+    sc = dict(
+        fps=fps,
+        start=0.5,
+        end=4.5,
+        me="near",
+        quality="good",
+        camera=dict(position=[320.0, 760.0, 130.0], forward=[-0.32, -0.93, -0.14], fov=40.0),
+        ball=ball,
+        events=[
+            dict(kind="hit", side="near", time=1.2, at=[76.0, 260.0, 20.0]),
+            dict(kind="bounce", side="far", time=1.6, at=[76.0, 60.0, 2.0]),
+            dict(kind="hit", side="near", time=2.4, at=[82.0, 250.0, 24.0]),
+            dict(kind="bounce", side="far", time=2.8, at=[70.0, 50.0, 2.0]),
+        ],
+        flights=["seen", "seen", "seen", "seen"],
+        players={},
+    )
+    (scenes_dir / "0.json").write_text(json.dumps(sc), encoding="utf-8")
+
+    # Orbit starts & ends at exact real camera pose
+    p0, f0, fov0 = scene3d.orbit_camera_pose(sc["camera"], 0.0)
+    p1, f1, fov1 = scene3d.orbit_camera_pose(sc["camera"], 1.0)
+    assert np.allclose(p0, p1, atol=1e-4)
+    assert np.allclose(f0, f1, atol=1e-4)
+    assert fov0 == pytest.approx(fov1)
+
+    # Synthesized audio bed is valid 48 kHz stereo WAV
+    wav_path = tmp_path / "bt.wav"
+    scene3d.write_bullet_time_audio(wav_path, 1.5)
+    with wave.open(str(wav_path), "rb") as wf:
+        assert wf.getnchannels() == 2 and wf.getframerate() == 48000 and wf.getnframes() == 72000
+
+    # End-to-end highlights export with 3D Bullet-Time (without bodies.json -> table + ball 3D)
+    rep = dict(
+        rallies=[
+            dict(start=0.6, serve=0.7, end=4.2, set=1, winner="me", serving=True, strokes=8),
+        ],
+        games=[],
+        shots=[
+            dict(rally=0, time=2.4, mine=True, speed=78, spin="top", kind="forehand", ends="in")
+        ],
+    )
+    dest = tmp_path / "reel_3d.mp4"
+    meta = broadcast.build_highlights_video(
+        src,
+        rep,
+        dest,
+        top_n=1,
+        only_won=True,
+        vertical=False,
+        show_trail=False,
+        show_3d=True,
+        scenes_dir=scenes_dir,
+    )
+    assert dest.is_file() and meta["has_3d"] is True and meta["clips"] == 1
+    with av.open(str(dest)) as container:
+        assert len(container.streams.video) == 1
+        assert len(container.streams.audio) == 1
+        out_dur = float(container.duration / 1_000_000)
+        # Normal clip (~4.9s) + ~3.1s Bullet-Time - ~0.3s slow-mo span ≈ 7.5s
+        assert out_dur > 6.5
