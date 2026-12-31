@@ -8,6 +8,8 @@ TT-data convierte grabaciones con trípode o directos largos de torneo en estad�
 
 ![Mapa de pista entera, mapa de fallos y desglose de efecto 3D](docs/images/overview-court.png)
 
+![Estela de bola Hawk-Eye y transición 3D Bullet Time en Reels](docs/images/bullet-time-3d.gif)
+
 <details>
 <summary>Más capturas: evolución entre partidos y repetición 3D interactiva</summary>
 
