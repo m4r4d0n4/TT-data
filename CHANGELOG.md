@@ -4,6 +4,13 @@ All notable changes to **TT-data** are documented here. This project follows [Se
 - `0.X.0` — new user-facing features or major pipeline upgrades.
 - `0.X.Y` — bug fixes, performance tweaks, and small polish.
 
+## [0.3.0] — 2026-12-31
+
+### Added
+- **Shareable 2-page PDF match report:** pure-Pillow A4 PDF export matching TT-data's quiet light web aesthetic (editorial score & set header, KPI strip, prioritized focus areas, serve/receive/3rd-ball summary, exact perspective court shot map, incoming-spin response breakdown, and stroke/rally duel bars) with backend anonymization, ES/EN localization, and mobile `navigator.share` / desktop download under *Export & share*.
+- **Weekly Personalized Coach (`#/plan`):** aggregates recurring weaknesses across your matches into up to 3 actionable club drills with light-aesthetic animated SVG court diagrams, inline error clip review, practice session logging, `+ Train this` shortcuts directly from match priorities and spin-response notes, and exact Beta-Binomial Before→Now progress tracking (`data/training_plan.json`).
+- **Spin Response Analysis («How you answer spin»):** classifies every incoming opponent backspin and topspin ball into *lift/topspin*, *push/chop back*, or *miss* (`net / out / no touch`), computes unique-rally point win rates and forehand/backhand opening counts, surfaces automatic tactical readings with clickable clips, replaces the Page 2 PDF 3×3 heatmap (falling back cleanly when spin isn't available), and tracks backspin opening & miss trends across matches in *Your evolution*.
+
 ## [0.2.1] — 2026-12-31
 
 ### Added
