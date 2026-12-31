@@ -1,4 +1,5 @@
-import type { FocusItem, MatchReport, ReportRally } from "../api/client";
+import { useState } from "react";
+import { api, type FocusItem, type MatchReport, type ReportRally } from "../api/client";
 
 type Play = (title: string, rallies: ReportRally[]) => void;
 
@@ -229,8 +230,19 @@ function strengthCopy(item: FocusItem): { text: string; clipTitle: string } {
 
 /** Consumer-friendly «Qué mejorar primero»: 1 lead focus + up to 2 secondary + 1 strength. */
 export function Highlights({ report, play }: { report: MatchReport; play: Play }) {
+  const [pinned, setPinned] = useState<Record<string, boolean>>({});
   const status = report.focus_status;
   if (!status || status === "few_points") return null;
+
+  async function pinToPlan(item: FocusItem) {
+    const key = `${item.id}-${item.meta?.row ?? ""}-${item.meta?.col ?? ""}`;
+    setPinned(p => ({ ...p, [key]: true }));
+    try {
+      await api.pinCoachDrill(item.id, item.meta as Record<string, string> | undefined);
+    } catch {
+      setPinned(p => ({ ...p, [key]: false }));
+    }
+  }
 
   if (status === "no_score") {
     return (
@@ -263,15 +275,27 @@ export function Highlights({ report, play }: { report: MatchReport; play: Play }
             </div>
             <p className="focus-detail">{copy.detail}</p>
             <p className="muted small focus-tip">{copy.tip}</p>
-            {clips.length > 0 && (
+            <div className="focus-lead-actions">
+              {clips.length > 0 && (
+                <button
+                  type="button"
+                  className="focus-watch"
+                  onClick={() => play(copy.clipTitle, clips)}
+                >
+                  {`▶ Ver ${clips.length} ${clips.length === 1 ? "jugada" : "jugadas"}`}
+                </button>
+              )}
               <button
                 type="button"
-                className="focus-watch"
-                onClick={() => play(copy.clipTitle, clips)}
+                className="focus-train"
+                disabled={!!pinned[`${lead.id}-${lead.meta?.row ?? ""}-${lead.meta?.col ?? ""}`]}
+                onClick={() => pinToPlan(lead)}
               >
-                {`▶ Ver ${clips.length} ${clips.length === 1 ? "jugada" : "jugadas"}`}
+                {pinned[`${lead.id}-${lead.meta?.row ?? ""}-${lead.meta?.col ?? ""}`]
+                  ? "✓ En tu plan"
+                  : "+ Entrenar esto"}
               </button>
-            )}
+            </div>
           </div>
         );
       })() : (
