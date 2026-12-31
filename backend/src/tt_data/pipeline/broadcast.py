@@ -17,7 +17,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from tt_data.pipeline import overlay
+from tt_data.pipeline import overlay, scene3d
 from tt_data.pipeline.ingest import ffmpeg_exe
 from tt_data.pipeline.reel import MIN_CLIP_SEC, safe_filename
 
@@ -491,12 +491,15 @@ def _render_clip_with_overlay(
     vert_bug_y: int,
     margin: int,
     ov: overlay.RallyOverlay | None,
+    draw_trail: bool,
+    bullet_plan: scene3d.BulletTimePlan | None,
     bug_rgba_for: Callable[[ScoreState], np.ndarray],
-    pill_rgba_for: Callable[[int | None, str | None, bool], np.ndarray],
+    badge_3d_rgba: np.ndarray | None,
+    tmp_dir: Path,
     deadline: float,
     check_cancelled: Callable[[], None] | None,
 ) -> None:
-    """Decode one clip via PyAV, draw Hawk-Eye trail + telemetry + scorebug, and encode via pipe."""
+    """Decode one clip via PyAV, draw ball trail / optional 3D Bullet-Time / scorebug & pipe."""
     out_w = 1080 if vertical else max(2, width // 2 * 2)
     out_h = 1920 if vertical else max(2, height // 2 * 2)
 
@@ -513,6 +516,16 @@ def _render_clip_with_overlay(
         if seek_sec > 0.0:
             with contextlib.suppress(av.FFmpegError, OSError):
                 container.seek(int(seek_sec * av.time_base))
+
+        use_bt = (
+            bullet_plan is not None
+            and clip.start + 0.35 < bullet_plan.t_enter < bullet_plan.t_resume < clip.end - 0.25
+        )
+        n_in = max(2, int(round(scene3d.MORPH_IN_SEC * out_fps))) if use_bt else 0
+        n_orb = max(4, int(round(scene3d.ORBIT_SEC * out_fps))) if use_bt else 0
+        n_out = max(2, int(round(scene3d.MORPH_OUT_SEC * out_fps))) if use_bt else 0
+        bt_frames = n_in + n_orb + n_out
+        bt_dur = bt_frames / out_fps
 
         cmd = [
             exe,
@@ -539,7 +552,56 @@ def _render_clip_with_overlay(
             else 0.0
         )
         audio_ss = max(0.0, clip.start - container_start)
-        if has_audio:
+
+        if has_audio and use_bt:
+            assert bullet_plan is not None
+            pre_dur = max(0.05, bullet_plan.t_enter - clip.start)
+            post_dur = max(0.05, clip.end - bullet_plan.t_resume)
+            post_ss = max(0.0, bullet_plan.t_resume - container_start)
+            bt_wav = tmp_dir / f"bt_audio_{clip.rally_index}.wav"
+            scene3d.write_bullet_time_audio(bt_wav, bt_dur)
+            fade_d = min(0.16, pre_dur * 0.4)
+            fade_st = max(0.0, pre_dur - fade_d)
+            post_fade = min(0.16, post_dur * 0.4)
+            cmd += [
+                "-ss",
+                f"{audio_ss:.3f}",
+                "-t",
+                f"{pre_dur:.3f}",
+                "-i",
+                str(source),
+                "-i",
+                str(bt_wav),
+                "-ss",
+                f"{post_ss:.3f}",
+                "-t",
+                f"{post_dur:.3f}",
+                "-i",
+                str(source),
+                "-filter_complex",
+                (
+                    f"[1:a]aresample=48000,aformat=channel_layouts=stereo,"
+                    f"afade=t=out:st={fade_st:.3f}:d={fade_d:.3f}[a1];"
+                    f"[2:a]aresample=48000,aformat=channel_layouts=stereo[a2];"
+                    f"[3:a]aresample=48000,aformat=channel_layouts=stereo,"
+                    f"afade=t=in:st=0:d={post_fade:.3f}[a3];"
+                    f"[a1][a2][a3]concat=n=3:v=0:a=1[aout]"
+                ),
+                "-map",
+                "0:v:0",
+                "-map",
+                "[aout]",
+                "-c:a",
+                "aac",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-b:a",
+                "128k",
+                "-shortest",
+            ]
+        elif has_audio:
             cmd += [
                 "-ss",
                 f"{audio_ss:.3f}",
@@ -582,10 +644,62 @@ def _render_clip_with_overlay(
         has_bug = clip.pre is not None and clip.post is not None
         pre_bug = bug_rgba_for(clip.pre) if has_bug and clip.pre is not None else None
         post_bug = bug_rgba_for(clip.post) if has_bug and clip.post is not None else None
-        max_frames = int(math.ceil((clip.end - clip.start) * out_fps)) + 12
+        max_real_frames = int(math.ceil((clip.end - clip.start) * out_fps)) + 12
         half_step = 0.5 / out_fps
         frames_written = 0
+        real_seen = 0
         pipe_broken = False
+        bt_state = "wait" if use_bt else "done"  # wait -> seek_resume -> done
+        enter_frame: np.ndarray | None = None
+
+        def compose_frame(
+            bgr_in: np.ndarray,
+            t_score_ref: float,
+            *,
+            show_3d_badge: bool = False,
+            badge_alpha: float = 1.0,
+        ) -> np.ndarray:
+            if vertical:
+                out_bgr = overlay.make_vertical_canvas(bgr_in, fg_w, fg_h)
+            elif bgr_in.shape[1] != out_w or bgr_in.shape[0] != out_h:
+                out_bgr = cv2.resize(bgr_in, (out_w, out_h), interpolation=cv2.INTER_AREA)
+            else:
+                out_bgr = bgr_in
+
+            if show_3d_badge and badge_3d_rgba is not None and badge_alpha > 0.05:
+                badge = badge_3d_rgba
+                if badge_alpha < 0.99:
+                    badge = badge.copy()
+                    badge[..., 3] = np.clip(badge[..., 3] * badge_alpha, 0, 255).astype(np.uint8)
+                ph, pw = badge.shape[:2]
+                if vertical:
+                    px = (1080 - pw) // 2
+                    py = max(36, (1920 - fg_h) // 2 - ph - 32) if fg_h <= 1560 else 48
+                else:
+                    px = out_w - pw - margin
+                    py = margin
+                overlay.alpha_paste_bgr(out_bgr, badge, px, py)
+
+            if has_bug and pre_bug is not None and post_bug is not None:
+                bug = pre_bug if (t_score_ref - clip.start) < clip.change_at else post_bug
+                bh, bw = bug.shape[:2]
+                if vertical:
+                    bx, by = (1080 - bw) // 2, vert_bug_y
+                else:
+                    bx, by = margin, out_h - bh - margin
+                overlay.alpha_paste_bgr(out_bgr, bug, bx, by)
+            return out_bgr
+
+        def emit(frame_out: np.ndarray) -> bool:
+            nonlocal frames_written, pipe_broken
+            try:
+                assert proc.stdin is not None
+                proc.stdin.write(frame_out.tobytes())
+            except BrokenPipeError:
+                pipe_broken = True
+                return False
+            frames_written += 1
+            return True
 
         with tempfile.TemporaryFile(mode="w+b") as stderr_file:
             proc = subprocess.Popen(
@@ -597,7 +711,7 @@ def _render_clip_with_overlay(
             try:
                 assert proc.stdin is not None
                 for frame in container.decode(video=0):
-                    if frames_written % 15 == 0:
+                    if (frames_written + real_seen) % 15 == 0:
                         if check_cancelled:
                             check_cancelled()
                         if time.monotonic() > deadline:
@@ -608,66 +722,116 @@ def _render_clip_with_overlay(
                     elif frame.time is not None:
                         t_abs = float(frame.time)
                     else:
-                        t_abs = clip.start + frames_written / out_fps
+                        t_abs = clip.start + real_seen / out_fps
 
                     if t_abs < clip.start - half_step:
                         continue
-                    if t_abs > clip.end + half_step or frames_written >= max_frames:
+                    if t_abs > clip.end + half_step or real_seen >= max_real_frames:
                         break
+                    real_seen += 1
+
+                    # Wait through the tiny slow-mo span to grab resume_frame cleanly
+                    if bt_state == "seek_resume":
+                        assert bullet_plan is not None
+                        if t_abs < bullet_plan.t_resume - half_step:
+                            continue
+                        resume_bgr = frame.to_ndarray(format="bgr24")
+                        if draw_trail and ov is not None:
+                            overlay.draw_ball_trail(resume_bgr, ov, t_abs)
+                        assert enter_frame is not None
+                        fh, fw = enter_frame.shape[:2]
+                        backdrop = scene3d.make_studio_backdrop(fw, fh)
+                        sc = bullet_plan.scene
+                        bodies = bullet_plan.bodies
+                        p0, f0, fov0 = scene3d.orbit_camera_pose(sc["camera"], 0.0)
+
+                        # Phase 1: seamless crossfade from real video into exact aligned 3D world
+                        img3d_enter = scene3d.render_3d_frame(
+                            sc, bodies, bullet_plan.t_enter, p0, f0, fov0, fw, fh, backdrop
+                        )
+                        for k in range(n_in):
+                            if check_cancelled:
+                                check_cancelled()
+                            if time.monotonic() > deadline:
+                                raise RuntimeError("No se pudo generar el vídeo")
+                            a = scene3d.smoothstep((k + 1) / (n_in + 1))
+                            blended = cv2.addWeighted(enter_frame, 1.0 - a, img3d_enter, a, 0.0)
+                            if not emit(
+                                compose_frame(
+                                    blended, bullet_plan.t_enter, show_3d_badge=True, badge_alpha=a
+                                )
+                            ):
+                                break
+                        if pipe_broken:
+                            break
+
+                        # Phase 2: Matrix / Bullet-Time slow-mo 3D camera orbit
+                        for k in range(n_orb):
+                            if k % 5 == 0:
+                                if check_cancelled:
+                                    check_cancelled()
+                                if time.monotonic() > deadline:
+                                    raise RuntimeError("No se pudo generar el vídeo")
+                            u = k / max(1, n_orb - 1)
+                            t_sc = (
+                                bullet_plan.t_enter
+                                + (bullet_plan.t_resume - bullet_plan.t_enter) * u
+                            )
+                            pos, fwd, fov = scene3d.orbit_camera_pose(
+                                sc["camera"], u, bullet_plan.orbit_deg
+                            )
+                            img3d = scene3d.render_3d_frame(
+                                sc, bodies, t_sc, pos, fwd, fov, fw, fh, backdrop
+                            )
+                            if not emit(
+                                compose_frame(img3d, bullet_plan.t_enter, show_3d_badge=True)
+                            ):
+                                break
+                        if pipe_broken:
+                            break
+
+                        # Phase 3: seamless crossfade from aligned 3D world back to real video
+                        img3d_exit = scene3d.render_3d_frame(
+                            sc, bodies, bullet_plan.t_resume, p0, f0, fov0, fw, fh, backdrop
+                        )
+                        for k in range(n_out):
+                            if check_cancelled:
+                                check_cancelled()
+                            if time.monotonic() > deadline:
+                                raise RuntimeError("No se pudo generar el vídeo")
+                            a = 1.0 - scene3d.smoothstep((k + 1) / (n_out + 1))
+                            blended = cv2.addWeighted(resume_bgr, 1.0 - a, img3d_exit, a, 0.0)
+                            if not emit(
+                                compose_frame(
+                                    blended,
+                                    bullet_plan.t_resume,
+                                    show_3d_badge=True,
+                                    badge_alpha=a,
+                                )
+                            ):
+                                break
+                        if pipe_broken:
+                            break
+
+                        bt_state = "done"
+                        enter_frame = None
+                        if not emit(compose_frame(resume_bgr, t_abs)):
+                            break
+                        continue
 
                     bgr = frame.to_ndarray(format="bgr24")
-                    if ov is not None:
+                    if draw_trail and ov is not None:
                         overlay.draw_ball_trail(bgr, ov, t_abs)
 
-                    if vertical:
-                        out_bgr = overlay.make_vertical_canvas(bgr, fg_w, fg_h)
-                    else:
-                        if bgr.shape[1] != out_w or bgr.shape[0] != out_h:
-                            out_bgr = cv2.resize(
-                                bgr, (out_w, out_h), interpolation=cv2.INTER_AREA
-                            )
-                        else:
-                            out_bgr = bgr
+                    if bt_state == "wait":
+                        assert bullet_plan is not None
+                        if t_abs >= bullet_plan.t_enter - half_step:
+                            enter_frame = bgr.copy()
+                            bt_state = "seek_resume"
+                            continue
 
-                    # Live shot telemetry pill (speed + spin)
-                    if ov is not None:
-                        shot = overlay.active_shot_at(ov, t_abs)
-                        if shot is not None:
-                            pill = pill_rgba_for(
-                                shot.get("speed"),
-                                shot.get("spin"),
-                                bool(shot.get("mine")),
-                            )
-                            ph, pw = pill.shape[:2]
-                            if vertical:
-                                px = (1080 - pw) // 2
-                                py = (
-                                    max(36, (1920 - fg_h) // 2 - ph - 32)
-                                    if fg_h <= 1560
-                                    else 48
-                                )
-                            else:
-                                px = out_w - pw - margin
-                                py = margin
-                            overlay.alpha_paste_bgr(out_bgr, pill, px, py)
-
-                    # Live TV broadcast scorebug
-                    if has_bug and pre_bug is not None and post_bug is not None:
-                        t_rel = t_abs - clip.start
-                        bug = pre_bug if t_rel < clip.change_at else post_bug
-                        bh, bw = bug.shape[:2]
-                        if vertical:
-                            bx, by = (1080 - bw) // 2, vert_bug_y
-                        else:
-                            bx, by = margin, out_h - bh - margin
-                        overlay.alpha_paste_bgr(out_bgr, bug, bx, by)
-
-                    try:
-                        proc.stdin.write(out_bgr.tobytes())
-                    except BrokenPipeError:
-                        pipe_broken = True
+                    if not emit(compose_frame(bgr, t_abs)):
                         break
-                    frames_written += 1
 
                 with contextlib.suppress(OSError):
                     proc.stdin.close()
@@ -709,19 +873,25 @@ def _render_clips(
     vertical: bool = False,
     show_trail: bool = False,
     overlays: dict[int, overlay.RallyOverlay] | None = None,
+    bullet_plan: scene3d.BulletTimePlan | None = None,
     progress: Callable[[float, str], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
     timeout_sec: float = 600.0,
     tmp_root: Path | None = None,
 ) -> dict:
-    """Encode, composite optional scorebug, ball trail & vertical 9:16 canvas, and concat MP4."""
+    """Encode, composite optional scorebug, ball trail, 3D Bullet-Time & vertical 9:16 MP4."""
     exe = ffmpeg_exe()
     dest.parent.mkdir(parents=True, exist_ok=True)
     work_root = tmp_root or dest.parent
     work_root.mkdir(parents=True, exist_ok=True)
     total_sec = sum(c.end - c.start for c in clips)
+    if bullet_plan is not None:
+        total_sec += scene3d.MORPH_IN_SEC + scene3d.ORBIT_SEC + scene3d.MORPH_OUT_SEC
     use_trail = bool(show_trail and overlays)
-    deadline = time.monotonic() + max(timeout_sec, 90.0 + total_sec * (2.5 if use_trail else 1.5))
+    extra_bt = 45.0 if bullet_plan is not None else 0.0
+    deadline = time.monotonic() + max(
+        timeout_sec, 90.0 + total_sec * (2.5 if use_trail else 1.5) + extra_bt
+    )
     bug_video_h = 1080 if vertical else height
     margin = max(14, int(round(36 * min(2.0, max(0.55, bug_video_h / 1080.0)))))
 
@@ -743,7 +913,9 @@ def _render_clips(
         tmp = Path(tmp_str)
         png_cache: dict[ScoreState, Path] = {}
         bug_rgba_cache: dict[ScoreState, np.ndarray] = {}
-        pill_rgba_cache: dict[tuple[int | None, str | None, bool], np.ndarray] = {}
+        badge_3d_rgba = (
+            scene3d.render_3d_badge(video_height=bug_video_h) if bullet_plan is not None else None
+        )
 
         def png_for(state: ScoreState) -> Path:
             hit = png_cache.get(state)
@@ -767,15 +939,6 @@ def _render_clips(
             bug_rgba_cache[state] = arr
             return arr
 
-        def pill_rgba_for(speed: int | None, spin: str | None, mine: bool) -> np.ndarray:
-            key = (speed, spin, mine)
-            hit = pill_rgba_cache.get(key)
-            if hit is not None:
-                return hit
-            arr = overlay.render_telemetry_pill(speed, spin, mine, video_height=bug_video_h)
-            pill_rgba_cache[key] = arr
-            return arr
-
         part_paths: list[Path] = []
         total_clips = len(clips)
         for idx, clip in enumerate(clips):
@@ -784,14 +947,20 @@ def _render_clips(
             remaining = deadline - time.monotonic()
             if remaining <= 1.0:
                 raise RuntimeError("No se pudo generar el vídeo")
+            clip_bt = (
+                bullet_plan
+                if bullet_plan is not None and clip.rally_index == bullet_plan.rally_index
+                else None
+            )
             if progress:
-                progress(
-                    idx / (total_clips + 1),
-                    f"Montando jugada {idx + 1} de {total_clips}",
+                label = (
+                    f"Animación 3D · jugada {idx + 1} de {total_clips}"
+                    if clip_bt is not None
+                    else f"Montando jugada {idx + 1} de {total_clips}"
                 )
+                progress(idx / (total_clips + 1), label)
             part = tmp / f"seg_{idx:03d}.mp4"
-            if use_trail:
-                assert overlays is not None
+            if use_trail or clip_bt is not None:
                 _render_clip_with_overlay(
                     exe,
                     source,
@@ -805,9 +974,12 @@ def _render_clips(
                     fg_h=fg_h,
                     vert_bug_y=vert_bug_y,
                     margin=margin,
-                    ov=overlays.get(clip.rally_index),
+                    ov=overlays.get(clip.rally_index) if overlays else None,
+                    draw_trail=use_trail,
+                    bullet_plan=clip_bt,
                     bug_rgba_for=bug_rgba_for,
-                    pill_rgba_for=pill_rgba_for,
+                    badge_3d_rgba=badge_3d_rgba,
+                    tmp_dir=tmp,
                     deadline=deadline,
                     check_cancelled=check_cancelled,
                 )
@@ -941,8 +1113,33 @@ def _render_clips(
         scored=any(c.pre is not None for c in clips),
         vertical=vertical,
         trail=use_trail,
+        has_3d=bullet_plan is not None,
         size_bytes=dest.stat().st_size,
     )
+
+
+def _select_bullet_plan(
+    scenes_dir: Path | None,
+    clips: list[ExportClip],
+    report: dict,
+) -> scene3d.BulletTimePlan | None:
+    if scenes_dir is None or not scenes_dir.is_dir():
+        return None
+    try:
+        shots_by_rally: dict[int, list[dict]] = {}
+        for s in report.get("shots") or ():
+            if "rally" in s:
+                shots_by_rally.setdefault(int(s["rally"]), []).append(s)
+        clip_bounds = {c.rally_index: (c.start, c.end) for c in clips}
+        return scene3d.pick_bullet_time_plan(
+            scenes_dir,
+            [c.rally_index for c in clips],
+            clip_bounds,
+            shots_by_rally,
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("Could not build 3D Bullet-Time plan from %s", scenes_dir, exc_info=True)
+        return None
 
 
 def build_match_video(
@@ -954,7 +1151,9 @@ def build_match_video(
     rival_name: str = "Rival",
     show_score: bool = True,
     show_trail: bool = False,
+    show_3d: bool = False,
     overlays: dict[int, overlay.RallyOverlay] | None = None,
+    scenes_dir: Path | None = None,
     progress: Callable[[float, str], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
     timeout_sec: float = 600.0,
@@ -963,6 +1162,7 @@ def build_match_video(
     """Cut all real points of a match and composite a live TV scorebug into a shareable MP4."""
     width, height, duration, has_audio = _probe_video(source)
     clips = timeline_of(report, duration, show_score=show_score)
+    bullet_plan = _select_bullet_plan(scenes_dir, clips, report) if show_3d else None
     return _render_clips(
         source,
         clips,
@@ -975,6 +1175,7 @@ def build_match_video(
         vertical=False,
         show_trail=show_trail,
         overlays=overlays,
+        bullet_plan=bullet_plan,
         progress=progress,
         check_cancelled=check_cancelled,
         timeout_sec=timeout_sec,
@@ -994,7 +1195,9 @@ def build_highlights_video(
     show_score: bool = True,
     vertical: bool = False,
     show_trail: bool = False,
+    show_3d: bool = False,
     overlays: dict[int, overlay.RallyOverlay] | None = None,
+    scenes_dir: Path | None = None,
     progress: Callable[[float, str], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
     timeout_sec: float = 300.0,
@@ -1008,6 +1211,7 @@ def build_highlights_video(
     chosen = [by_idx[item["rally"]] for item in ranked if item["rally"] in by_idx]
     if not chosen:
         raise ValueError("No hay jugadas válidas para exportar")
+    bullet_plan = _select_bullet_plan(scenes_dir, chosen, report) if show_3d else None
     return _render_clips(
         source,
         chosen,
@@ -1020,6 +1224,7 @@ def build_highlights_video(
         vertical=vertical,
         show_trail=show_trail,
         overlays=overlays,
+        bullet_plan=bullet_plan,
         progress=progress,
         check_cancelled=check_cancelled,
         timeout_sec=timeout_sec,

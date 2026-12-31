@@ -287,6 +287,7 @@ class ExportMatchRequest(BaseModel):
     rival_name: str = Field(default="Rival", max_length=32)
     show_score: bool = True
     show_trail: bool = False
+    show_3d: bool = False
 
 
 class ExportHighlightsRequest(BaseModel):
@@ -296,6 +297,7 @@ class ExportHighlightsRequest(BaseModel):
     rival_name: str = Field(default="Rival", max_length=32)
     show_score: bool = True
     show_trail: bool = True
+    show_3d: bool = True
     top_n: int = Field(default=8, ge=3, le=20)
     only_won: bool = True
     vertical: bool = False
