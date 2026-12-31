@@ -158,6 +158,10 @@ export interface MatchEvolutionStats {
   fh_total: number;
   bh_miss: number;
   bh_total: number;
+  back_lift_n?: number;
+  back_classified_n?: number;
+  back_miss_n?: number;
+  back_faced_n?: number;
   avg_hits: number | null;
   games: [number, number][];
 }

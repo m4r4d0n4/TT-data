@@ -101,12 +101,22 @@ function EvolutionView({ matches, onOpenMatch }: {
     return <p className="muted small">No hay suficientes datos de evolución en los partidos elegidos.</p>;
   }
 
+  const backLiftSeries = seriesOf(s => [s.back_lift_n ?? 0, s.back_classified_n ?? 0]);
+  const backMissSeries = seriesOf(s => [s.back_miss_n ?? 0, s.back_faced_n ?? 0]);
+  const hasSpinEvo = backLiftSeries.length > 0 || backMissSeries.length > 0;
+
   return <>
     <div className="evo-grid">
       <EvoCard title="Saque ganado" tone="good" series={seriesOf(s => [s.serve_won, s.serve_total])}/>
       <EvoCard title="Resto ganado" tone="good" series={seriesOf(s => [s.return_won, s.return_total])}/>
       <EvoCard title="Fallos de derecha" tone="warn" series={seriesOf(s => [s.fh_miss, s.fh_total])}/>
       <EvoCard title="Fallos de revés" tone="warn" series={seriesOf(s => [s.bh_miss, s.bh_total])}/>
+      {backLiftSeries.length > 0 && (
+        <EvoCard title="Apertura ante cortada" tone="good" series={backLiftSeries}/>
+      )}
+      {backMissSeries.length > 0 && (
+        <EvoCard title="Fallos ante cortada" tone="warn" series={backMissSeries}/>
+      )}
     </div>
     <div className="evo-table-wrap">
       <table className="evo-table">
@@ -118,6 +128,7 @@ function EvolutionView({ matches, onOpenMatch }: {
             <th>Saque</th>
             <th>Resto</th>
             <th>Fallos D / R</th>
+            {hasSpinEvo && <th>Apert. cort.</th>}
             <th>Golpes/pto</th>
           </tr>
         </thead>
@@ -153,6 +164,12 @@ function EvolutionView({ matches, onOpenMatch }: {
                 ? `${s.fh_miss} de ${s.fh_total} · ${s.bh_miss} de ${s.bh_total}` : undefined}>
                 {missText}
               </td>
+              {hasSpinEvo && (
+                <td title={s.back_classified_n
+                  ? `${s.back_lift_n ?? 0} de ${s.back_classified_n}` : undefined}>
+                  {fmtPct(s.back_lift_n ?? 0, s.back_classified_n ?? 0)}
+                </td>
+              )}
               <td>{s.avg_hits !== null ? s.avg_hits.toFixed(1) : "—"}</td>
             </tr>;
           })}

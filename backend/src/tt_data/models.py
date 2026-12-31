@@ -336,6 +336,10 @@ CoachPatternId = Literal[
     "net_misses",
     "out_misses",
     "ball_zone",
+    "spin_back_open",
+    "spin_back_lift_win",
+    "spin_back_control",
+    "spin_top_control",
 ]
 
 

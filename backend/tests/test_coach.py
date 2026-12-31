@@ -248,3 +248,50 @@ def test_coach_http_endpoints(tmp_path, monkeypatch):
         r_del = client.delete("/api/coach/drills/receive_err_vs_short")
         assert r_del.status_code == 200
         assert all(d["id"] != "receive_err_vs_short" for d in r_del.json()["drills"])
+
+
+def test_coach_spin_response_patterns_metric_and_pinning():
+    rep = dict(
+        rallies=[
+            dict(winner="me", start=0.0, end=2.0),
+            dict(winner="rival", start=3.0, end=5.0),
+            dict(winner="rival", start=6.0, end=8.0),
+        ],
+        spin_response=dict(
+            vs_back=dict(
+                n=20,
+                top=dict(n=4, rallies=[0, 1], rallies_won=1, rallies_scored=2),
+                back=dict(n=12, rallies=[1, 2], rallies_won=0, rallies_scored=2),
+                miss=dict(n=4, rallies=[2], net=3, out=1, no_touch=0),
+                pure_back_won=0,
+                pure_back_scored=1,
+            ),
+            vs_top=dict(
+                n=10,
+                top=dict(n=6, rallies=[0], rallies_won=1, rallies_scored=1),
+                back=dict(n=1, rallies=[1], rallies_won=0, rallies_scored=1),
+                miss=dict(n=3, rallies=[2], net=2, out=1, no_touch=0),
+                pure_back_won=0,
+                pure_back_scored=1,
+            ),
+        ),
+    )
+    ok, tot, clips = coach.extract_pattern_metric(rep, "spin_back_open")
+    assert (ok, tot, clips) == (4, 16, [2])
+    ok, tot, clips = coach.extract_pattern_metric(rep, "spin_back_lift_win")
+    assert (ok, tot, clips) == (1, 2, [1])
+    ok, tot, clips = coach.extract_pattern_metric(rep, "spin_back_control")
+    assert (ok, tot, clips) == (16, 20, [2])
+    ok, tot, clips = coach.extract_pattern_metric(rep, "spin_top_control")
+    assert (ok, tot, clips) == (7, 10, [2])
+
+    for pid in ("spin_back_open", "spin_back_lift_win", "spin_back_control", "spin_top_control"):
+        spec_es = coach.drill_spec(pid, lang="es")
+        spec_en = coach.drill_spec(pid, lang="en")
+        assert spec_es["title"] != spec_en["title"]
+        assert spec_es["diagram"]["spin"] in ("back", "top")
+        # None or partial spin_response degrades cleanly without raising.
+        assert coach.extract_pattern_metric(dict(rallies=[], spin_response=None), pid) == (0, 0, [])
+        assert coach.extract_pattern_metric(
+            dict(rallies=[], spin_response=dict(vs_back=dict(n=0))), pid
+        ) == (0, 0, [])
