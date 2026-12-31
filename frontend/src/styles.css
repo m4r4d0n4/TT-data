@@ -752,8 +752,9 @@ body:has(.live.wide) { overflow: hidden; }
 .drill-layout { display: grid; grid-template-columns: 210px 1fr; gap: 18px; align-items: start; }
 @media (max-width: 720px) { .drill-layout { grid-template-columns: 1fr; } }
 .drill-court { margin: 0; display: grid; justify-items: center; gap: 6px; }
-.drill-svg { width: 100%; max-width: 210px; height: auto; border-radius: 10px; background: #0f172a; }
-.drill-svg-lbl { fill: #94a3b8; font-size: 11px; font-weight: 600; }
+.drill-svg { width: 100%; max-width: 210px; height: auto; border-radius: 12px; background: #f4f5f6; border: 1px solid var(--border); }
+.drill-svg-lbl { fill: var(--muted); font-size: 11px; font-weight: 600; }
+.drill-svg-lbl-me { fill: var(--text); }
 @keyframes dash-flow { to { stroke-dashoffset: -24; } }
 @keyframes pulse-zone { 0%, 100% { opacity: 0.65; } 50% { opacity: 1; } }
 .drill-path-feed { animation: dash-flow 1.4s linear infinite; }
@@ -818,7 +819,10 @@ body:has(.live.wide) { overflow: hidden; }
 .spin-chip.seg-back .dot { background: #64748b; }
 .spin-chip.seg-miss .dot { background: var(--rival); }
 .spin-resp-notes {
-  display: grid; gap: 6px; padding: 10px 14px; border-radius: 10px;
+  display: grid; gap: 8px; padding: 10px 14px; border-radius: 10px;
   background: var(--tint); border-left: 3px solid var(--accent); font-size: 14px;
 }
 .spin-resp-notes p { margin: 0; }
+.spin-note-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
+.spin-note-row p { flex: 1 1 220px; }
+.spin-note-train { white-space: nowrap; font-weight: 600; }

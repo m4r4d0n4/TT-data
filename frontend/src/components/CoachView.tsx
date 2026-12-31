@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   ApiError,
   api,
@@ -15,8 +15,11 @@ function pct(rate: number | null): string {
   return rate === null ? "—" : `${Math.round(rate * 100)} %`;
 }
 
-/** Animated ITTF table diagram showing feed trajectory, bounce, and emerald target zone. */
+/** Animated ITTF table diagram matching TT-data's quiet light aesthetic. */
 function DrillCourtSvg({ diagram }: { diagram: CoachDiagram }) {
+  const uid = useId().replace(/:/g, "");
+  const feedId = `arr-feed-${uid}`;
+  const goalId = `arr-goal-${uid}`;
   const W = 220;
   const H = 290;
   const padX = 28;
@@ -37,7 +40,7 @@ function DrillCourtSvg({ diagram }: { diagram: CoachDiagram }) {
   const m1y = (fy + b1y) / 2;
   const m2x = (b1x + b2x) / 2 + (b2x >= b1x ? -10 : 10);
   const m2y = (b1y + b2y) / 2;
-  const feedCol = diagram.spin === "back" ? "#38bdf8" : "#fb923c";
+  const feedCol = diagram.spin === "back" ? "#475569" : "#d9702b";
 
   return (
     <figure className="drill-court">
@@ -48,20 +51,20 @@ function DrillCourtSvg({ diagram }: { diagram: CoachDiagram }) {
         className="drill-svg"
       >
         <defs>
-          <marker id="arr-feed" markerWidth="7" markerHeight="7" refX="5" refY="3.5" orient="auto">
+          <marker id={feedId} markerWidth="7" markerHeight="7" refX="5" refY="3.5" orient="auto">
             <path d="M0,0 L7,3.5 L0,7 Z" fill={feedCol} />
           </marker>
-          <marker id="arr-goal" markerWidth="8" markerHeight="8" refX="5.5" refY="4" orient="auto">
-            <path d="M0,0 L8,4 L0,8 Z" fill="#34d399" />
+          <marker id={goalId} markerWidth="8" markerHeight="8" refX="5.5" refY="4" orient="auto">
+            <path d="M0,0 L8,4 L0,8 Z" fill="#0f8a72" />
           </marker>
         </defs>
 
-        {/* Table surface */}
-        <rect x={padX} y={padY} width={tw} height={th} rx="5" fill="#1e408a" stroke="#fff" strokeWidth="2" />
-        <line x1={padX + tw / 2} y1={padY} x2={padX + tw / 2} y2={padY + th} stroke="rgba(255,255,255,.35)" strokeWidth="1.5" />
+        {/* Quiet light table surface (matches Court.tsx & PDF) */}
+        <rect x={padX} y={padY} width={tw} height={th} rx="6" fill="#dcebe7" stroke="#fff" strokeWidth="2.5" />
+        <line x1={padX + tw / 2} y1={padY} x2={padX + tw / 2} y2={padY + th} stroke="#fff" strokeWidth="1.5" />
         {/* Net */}
-        <line x1={padX - 10} y1={netY} x2={padX + tw + 10} y2={netY} stroke="#0f172a" strokeWidth="4" />
-        <line x1={padX - 10} y1={netY - 1} x2={padX + tw + 10} y2={netY - 1} stroke="#f8fafc" strokeWidth="1.6" />
+        <line x1={padX - 10} y1={netY} x2={padX + tw + 10} y2={netY} stroke="#8f9aa3" strokeWidth="3.5" />
+        <line x1={padX - 10} y1={netY - 1} x2={padX + tw + 10} y2={netY - 1} stroke="#14181c" strokeWidth="1.8" />
 
         {/* Pulsing emerald target zone */}
         <rect
@@ -71,8 +74,8 @@ function DrillCourtSvg({ diagram }: { diagram: CoachDiagram }) {
           width={Math.max(12, px(zx1) - px(zx0))}
           height={Math.max(12, py(zy1) - py(zy0))}
           rx="6"
-          fill="rgba(52,211,153,.28)"
-          stroke="#34d399"
+          fill="rgba(15,138,114,.20)"
+          stroke="#0f8a72"
           strokeWidth="2"
         />
 
@@ -84,28 +87,28 @@ function DrillCourtSvg({ diagram }: { diagram: CoachDiagram }) {
           stroke={feedCol}
           strokeWidth="2.5"
           strokeDasharray="6 5"
-          markerEnd="url(#arr-feed)"
+          markerEnd={`url(#${feedId})`}
         />
         {/* Animated trajectory 2: target return/attack */}
         <path
           className="drill-path-goal"
           d={`M ${b1x} ${b1y} Q ${m2x} ${m2y} ${b2x} ${b2y}`}
           fill="none"
-          stroke="#34d399"
+          stroke="#0f8a72"
           strokeWidth="3"
           strokeDasharray="7 5"
-          markerEnd="url(#arr-goal)"
+          markerEnd={`url(#${goalId})`}
         />
 
         {/* Step markers 1 & 2 */}
-        <circle cx={b1x} cy={b1y} r="8" fill="#0f172a" stroke={feedCol} strokeWidth="2" />
-        <text x={b1x} y={b1y + 3.5} textAnchor="middle" fill="#fff" fontSize="10" fontWeight="700">1</text>
-        <circle cx={b2x} cy={b2y} r="8" fill="#14806a" stroke="#fff" strokeWidth="2" />
+        <circle cx={b1x} cy={b1y} r="8.5" fill="#fff" stroke={feedCol} strokeWidth="2.2" />
+        <text x={b1x} y={b1y + 3.5} textAnchor="middle" fill={feedCol} fontSize="10" fontWeight="700">1</text>
+        <circle cx={b2x} cy={b2y} r="8.5" fill="#0f8a72" stroke="#fff" strokeWidth="2" />
         <text x={b2x} y={b2y + 3.5} textAnchor="middle" fill="#fff" fontSize="10" fontWeight="700">2</text>
 
         {/* End labels */}
         <text x={W / 2} y={16} textAnchor="middle" className="drill-svg-lbl">Rival</text>
-        <text x={W / 2} y={H - 8} textAnchor="middle" className="drill-svg-lbl">Tú</text>
+        <text x={W / 2} y={H - 8} textAnchor="middle" className="drill-svg-lbl drill-svg-lbl-me">Tú</text>
       </svg>
       <figcaption className="muted small">{diagram.note}</figcaption>
     </figure>
