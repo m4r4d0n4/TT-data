@@ -284,6 +284,25 @@ export interface ExportMatchStatus {
   size_bytes: number | null;
 }
 
+export interface HighlightRallyItem {
+  rally: number;
+  start: number;
+  serve: number;
+  end: number;
+  duration_sec: number;
+  strokes: number;
+  max_speed: number | null;
+  topspins: number;
+  set: number | null;
+  winner: Winner | null;
+  score: number;
+}
+
+export interface HighlightsPreview {
+  items: HighlightRallyItem[];
+  duration_sec: number;
+}
+
 export interface YouTubeCookiesStatus {
   configured: boolean;
   source: "env" | "file" | null;
@@ -375,6 +394,25 @@ export const api = {
   exportMatchStatus: (id: string) =>
     request<ExportMatchStatus>("GET", `/api/matches/${id}/export/status`),
   exportMatchUrl: (id: string) => `/api/matches/${id}/export`,
+  highlightsPreview: (id: string, topN: number, onlyWon: boolean) =>
+    request<HighlightsPreview>(
+      "GET",
+      `/api/matches/${id}/highlights/preview?top_n=${topN}&only_won=${onlyWon}`,
+    ),
+  startExportHighlights: (
+    id: string,
+    body: {
+      player_name: string;
+      rival_name: string;
+      show_score: boolean;
+      top_n: number;
+      only_won: boolean;
+      vertical: boolean;
+    },
+  ) => request<JobStatus>("POST", `/api/matches/${id}/highlights/export`, body),
+  exportHighlightsStatus: (id: string) =>
+    request<ExportMatchStatus>("GET", `/api/matches/${id}/highlights/status`),
+  exportHighlightsUrl: (id: string) => `/api/matches/${id}/highlights/download`,
   matchFrameUrl: (id: string, t: number, w?: number) =>
     `/api/matches/${id}/frame?t=${t.toFixed(2)}${w ? `&w=${w}` : ""}`,
   findTable: (id: string) =>

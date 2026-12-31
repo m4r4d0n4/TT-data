@@ -288,6 +288,17 @@ class ExportMatchRequest(BaseModel):
     show_score: bool = True
 
 
+class ExportHighlightsRequest(BaseModel):
+    """Request body for POST /api/matches/{match_id}/highlights/export."""
+
+    player_name: str = Field(default="Tú", max_length=32)
+    rival_name: str = Field(default="Rival", max_length=32)
+    show_score: bool = True
+    top_n: int = Field(default=8, ge=3, le=20)
+    only_won: bool = True
+    vertical: bool = False
+
+
 class YouTubeCookiesRequest(BaseModel):
     """Netscape-format cookies.txt content supplied by the user for yt-dlp."""
 

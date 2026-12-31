@@ -209,3 +209,77 @@ def test_export_match_endpoints_run_job_and_stream_mp4(tmp_path, monkeypatch):
         assert dl.headers["content-type"] == "video/mp4"
         assert "jornada-7-final-partido.mp4" in dl.headers.get("content-disposition", "")
         assert len(dl.content) > 1000
+
+        # Highlights preview + vertical 9:16 reel export + download
+        assert client.get("/api/matches/m1/highlights/download").status_code == 404
+        prev = client.get("/api/matches/m1/highlights/preview?top_n=5&only_won=true").json()
+        assert len(prev["items"]) == 1 and prev["items"][0]["winner"] == "me"
+
+        h_start = client.post(
+            "/api/matches/m1/highlights/export",
+            json=dict(
+                player_name="Juan",
+                rival_name="Rival",
+                show_score=True,
+                top_n=5,
+                only_won=False,
+                vertical=True,
+            ),
+        )
+        assert h_start.status_code == 200
+        h_job = h_start.json()
+        deadline = time.monotonic() + 25.0
+        while h_job["status"] in ("queued", "running") and time.monotonic() < deadline:
+            time.sleep(0.1)
+            h_job = client.get(f"/api/jobs/{h_job['job_id']}").json()
+        assert h_job["status"] == "completed", h_job
+        assert h_job["result"]["vertical"] is True
+        assert h_job["result"]["clips"] == 2
+
+        h_st = client.get("/api/matches/m1/highlights/status").json()
+        assert h_st["ready"] is True and h_st["filename"] == "jornada-7-final-reel.mp4"
+
+        h_dl = client.get("/api/matches/m1/highlights/download")
+        assert h_dl.status_code == 200 and h_dl.headers["content-type"] == "video/mp4"
+        assert "jornada-7-final-reel.mp4" in h_dl.headers.get("content-disposition", "")
+        # Verify vertical 1080x1920 dimensions in the generated MP4
+        reel_file = store.match_dir("m1") / "highlights.mp4"
+        with av.open(str(reel_file)) as container:
+            v = container.streams.video[0].codec_context
+            assert (v.width, v.height) == (1080, 1920)
+
+
+def test_rank_best_rallies_prefers_long_fast_topspin_clutch_rallies():
+    rallies = [
+        # Rally 0: quick 2-shot serve miss won by me
+        dict(start=1.0, serve=1.1, end=2.0, set=1, winner="me", serving=True, strokes=2),
+        # Rally 1: epic 10-shot fast topspin rally won by me
+        dict(start=10.0, serve=10.1, end=18.5, set=5, winner="me", serving=False, strokes=10),
+        # Rally 2: 6-shot rally lost by me
+        dict(start=25.0, serve=25.1, end=30.0, set=5, winner="rival", serving=True, strokes=6),
+        # Rally 3: medium 5-shot rally won by me
+        dict(start=40.0, serve=40.1, end=44.5, set=1, winner="me", serving=True, strokes=5),
+    ]
+    shots = [
+        dict(rally=1, mine=True, kind="forehand", ends="in", spin="top", speed=88),
+        dict(rally=1, mine=False, kind="backhand", ends="in", spin="top", speed=72),
+        dict(rally=1, mine=True, kind="forehand", ends="in", spin="top", speed=92),
+    ]
+    rep = dict(rallies=rallies, games=[], shots=shots)
+    top_won = broadcast.rank_best_rallies(rep, top_n=2, only_won=True)
+    assert [it["rally"] for it in top_won] == [1, 3]
+    assert top_won[0]["max_speed"] == 92 and top_won[0]["topspins"] == 3
+
+    top_all = broadcast.rank_best_rallies(rep, top_n=3, only_won=False)
+    assert [it["rally"] for it in top_all] == [1, 2, 3]
+
+    # When no rallies are won by 'me', only_won=True degrades cleanly to all played rallies.
+    no_wins = dict(
+        rallies=[
+            dict(start=1.0, serve=1.1, end=3.0, set=1, winner="rival", serving=True, strokes=4),
+            dict(start=6.0, serve=6.1, end=10.0, set=1, winner=None, serving=False, strokes=7),
+        ],
+        games=[],
+    )
+    fallback = broadcast.rank_best_rallies(no_wins, top_n=5, only_won=True)
+    assert [it["rally"] for it in fallback] == [1, 0]
