@@ -1125,7 +1125,7 @@ def _select_bullet_plan(
     clips: list[ExportClip],
     report: dict,
     *,
-    style_3d: str = "ball",
+    style_3d: str = "players",
     camera_3d: str = "orbit",
 ) -> scene3d.BulletTimePlan | None:
     if scenes_dir is None or not scenes_dir.is_dir():
@@ -1159,7 +1159,7 @@ def build_match_video(
     show_score: bool = True,
     show_trail: bool = False,
     show_3d: bool = False,
-    style_3d: str = "ball",
+    style_3d: str = "players",
     camera_3d: str = "orbit",
     overlays: dict[int, overlay.RallyOverlay] | None = None,
     scenes_dir: Path | None = None,
@@ -1211,7 +1211,7 @@ def build_highlights_video(
     vertical: bool = False,
     show_trail: bool = False,
     show_3d: bool = False,
-    style_3d: str = "ball",
+    style_3d: str = "players",
     camera_3d: str = "orbit",
     overlays: dict[int, overlay.RallyOverlay] | None = None,
     scenes_dir: Path | None = None,
@@ -1273,3 +1273,169 @@ def is_vertical_mp4(path: Path) -> bool:
         return height > width
     except Exception:  # noqa: BLE001
         return False
+
+
+def rally_3d_filename(match_name: str, rally_index: int, *, vertical: bool = False) -> str:
+    stem = safe_filename(match_name).removesuffix(".mp4")
+    return f"{stem}-jugada-{rally_index + 1}-3d{'-reel' if vertical else ''}.mp4"
+
+
+def build_3d_rally_video(
+    source: Path,
+    scenes_dir: Path,
+    rally_index: int,
+    dest: Path,
+    *,
+    vertical: bool = False,
+    camera_mode: str = "cinematic",
+    show_speed: bool = True,
+    slow_mo: bool = False,
+    include_players: bool = False,
+    check_cancelled: Callable[[], None] | None = None,
+    timeout_sec: float = 120.0,
+    tmp_root: Path | None = None,
+) -> dict:
+    """Encode the synthetic rally once, then optionally mux the original sound."""
+    scene = scene3d.load_scene(scenes_dir, rally_index)
+    if scene is None:
+        raise ValueError("Esa jugada no está en 3D")
+    start = float(scene["start"])
+    duration = float(scene["end"]) - start
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError("Duración de jugada inválida")
+    deadline = time.monotonic() + timeout_sec
+
+    def remaining():
+        if check_cancelled:
+            check_cancelled()
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError("Tiempo de exportación agotado")
+        return seconds
+
+    remaining()
+    bodies = scene3d.load_bodies(scenes_dir) if include_players else None
+    w, h = (1080, 1920) if vertical else (1920, 1080)
+    rate = 0.55 if slow_mo else 1.0
+    out_dur = duration / rate
+    frame = None
+    has_audio = False
+    with (
+        contextlib.suppress(av.FFmpegError, OSError, StopIteration, IndexError),
+        av.open(str(source)) as video,
+    ):
+        has_audio = bool(video.streams.audio)
+        video.seek(int(start * av.time_base))
+        decoded = next(f for f in video.decode(video=0) if f.time is None or f.time >= start)
+        frame = decoded.to_ndarray(format="bgr24")
+    backdrop = (
+        scene3d.make_video_backdrop(frame, w, h)
+        if frame is not None
+        else scene3d.make_studio_backdrop(w, h)
+    )
+
+    exe = ffmpeg_exe()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if tmp_root:
+        tmp_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=tmp_root or dest.parent) as folder:
+        silent = Path(folder) / "silent.mp4"
+        cmd = [
+            exe,
+            "-v",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "-s",
+            f"{w}x{h}",
+            "-r",
+            "30",
+            "-i",
+            "pipe:0",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(silent),
+        ]
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
+            try:
+                for i in range(math.ceil(out_dur * 30)):
+                    remaining()
+                    t = start + i * rate / 30
+                    pose = scene3d.full_rally_camera_pose(
+                        scene, t, camera_mode=camera_mode, aspect=w / h
+                    )
+                    pixels = scene3d.render_3d_frame(
+                        scene, bodies, t, *pose, w, h, backdrop, show_speed=show_speed
+                    )
+                    proc.stdin.write(memoryview(pixels).cast("B"))
+                proc.stdin.close()
+                if proc.wait(timeout=remaining()):
+                    raise RuntimeError("No se pudo generar el vídeo")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+        result = silent
+        if has_audio:
+            muxed = Path(folder) / "audio.mp4"
+            cmd = [
+                exe,
+                "-v",
+                "error",
+                "-i",
+                str(silent),
+                "-ss",
+                str(start),
+                "-t",
+                str(duration),
+                "-i",
+                str(source),
+                "-map",
+                "0:v",
+                "-map",
+                "1:a:0",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                *(["-filter:a", "atempo=0.55"] if slow_mo else []),
+                "-movflags",
+                "+faststart",
+                str(muxed),
+            ]
+            timeout = remaining()
+            with contextlib.suppress(RuntimeError, subprocess.TimeoutExpired):
+                _run_ffmpeg(cmd, timeout)
+                result = muxed
+        remaining()
+        # Stage on the destination filesystem even if tmp_root is another mount.
+        if result.stat().st_dev != dest.parent.stat().st_dev:
+            import shutil
+
+            with tempfile.TemporaryDirectory(dir=dest.parent) as staging:
+                local = Path(staging) / result.name
+                shutil.copyfile(result, local)
+                local.replace(dest)
+        else:
+            result.replace(dest)
+    return dict(
+        rally=rally_index,
+        duration_sec=round(out_dur, 1),
+        vertical=vertical,
+        camera_mode=camera_mode,
+        show_speed=show_speed,
+        slow_mo=slow_mo,
+        include_players=include_players,
+        size_bytes=dest.stat().st_size,
+    )

@@ -627,13 +627,13 @@ def test_scene3d_bullet_time_plan_render_and_export(tmp_path, monkeypatch):
     monkeypatch.setattr(scene3d, "load_bodies", lambda _: {"me": bm})
     args = (scenes_dir, [0], {0: (0.5, 4.5)}, {})
     clean = scene3d.pick_bullet_time_plan(*args, style="ball")
-    full = scene3d.pick_bullet_time_plan(*args, style="players", camera_mode="follow")
+    full = scene3d.pick_bullet_time_plan(*args, camera_mode="follow")
     assert clean.bodies is None and clean.style == "ball"
     assert full.bodies["me"] is bm and full.camera_mode == "follow"
     bg = scene3d.make_studio_backdrop(640, 360)
     pose = scene3d.orbit_camera_pose(sc["camera"], 0.5)
-    ball = scene3d.render_3d_frame(sc, clean.bodies, 1.7, *pose, 640, 360, bg)
-    players = scene3d.render_3d_frame(sc, full.bodies, 1.7, *pose, 640, 360, bg)
+    ball = scene3d.render_3d_frame(sc, clean.bodies, 1.7, *pose, 640, 360, bg, show_speed=True)
+    players = scene3d.render_3d_frame(sc, full.bodies, 1.7, *pose, 640, 360, bg, show_speed=True)
     assert np.any(ball != players)
     assert np.any(ball != bg)
 
@@ -658,3 +658,105 @@ def test_video_backdrop_and_follow(w, h):
     assert pose[0][2] > scene3d.orbit_camera_pose(cam, 0.5, t_scene=0, **opts)[0][2]
     frame = scene3d.render_3d_frame(sc, None, 0.25, *pose, w, h, bg)
     assert frame[h // 2 - 10 : h // 2 + 10, w // 2 - 10 : w // 2 + 10].max() == 255
+
+
+@pytest.mark.parametrize("vertical,slow,audio", [(False, False, True), (True, True, True),
+                                                 (False, False, False)])
+def test_full_3d_rally(tmp_path, vertical, slow, audio):
+    import json
+
+    from tt_data.pipeline import scene3d
+
+    source = tmp_path / "source.mp4"
+    _make_video(source, seconds=1, with_audio=audio)
+    dest = tmp_path / broadcast.rally_3d_filename("Ángel", 0, vertical=vertical)
+    assert dest.name == "angel-jugada-1-3d" + ("-reel.mp4" if vertical else ".mp4")
+    with pytest.raises(ValueError, match="Esa jugada no está en 3D"):
+        broadcast.build_3d_rally_video(source, tmp_path, 0, dest)
+    sc = dict(
+        start=0.2,
+        end=0.6,
+        fps=30,
+        camera={"fov": 40},
+        ball=[[76, 17 + 20 * i, 28] for i in range(13)],
+        events=[dict(kind="hit", time=0.2, at=[76, 17, 28])],
+    )
+    (tmp_path / "0.json").write_text(json.dumps(sc))
+    w, h = (180, 320) if vertical else (320, 180)
+    bg = scene3d.make_studio_backdrop(w, h)
+    for mode in ("wide", "follow", "cinematic"):
+        pose = scene3d.full_rally_camera_pose(sc, 0.4, camera_mode=mode, aspect=w / h)
+        assert np.linalg.norm(pose[1]) == pytest.approx(1)
+        assert pose[2] == pytest.approx(40 if mode == "wide" else 34)
+        args = (sc, None, 0.4, *pose, w, h, bg)
+        plain = scene3d.render_3d_frame(*args)
+        speed = scene3d.render_3d_frame(*args, show_speed=True)
+        assert np.count_nonzero(speed != plain) > 500
+    meta = broadcast.build_3d_rally_video(
+        source, tmp_path, 0, dest, vertical=vertical, slow_mo=slow
+    )
+    assert meta["size_bytes"] == dest.stat().st_size > 0
+    with av.open(str(dest)) as video:
+        stream = video.streams.video[0]
+        assert (stream.codec_context.width, stream.codec_context.height) == (w * 6, h * 6)
+        duration = 0.4 / (0.55 if slow else 1)
+        assert stream.frames / 30 == pytest.approx(duration, abs=0.034)
+        assert bool(video.streams.audio) == audio
+        if audio:
+            sound = video.streams.audio[0]
+            assert float(sound.duration * sound.time_base) == pytest.approx(duration, abs=0.08)
+
+
+def test_export_3d_rally_http_endpoint(tmp_path):
+    import json
+
+    from fastapi.testclient import TestClient
+
+    from tt_data.config import Settings
+    from tt_data.main import create_app
+    from tt_data.models import MatchSegment
+
+    settings = Settings.from_data_dir(tmp_path)
+    app = create_app(settings)
+    store = app.state.store
+    store.upsert_match(
+        MatchSegment(
+            id="m3d",
+            source_id="s",
+            name="Liga Jornada 7",
+            start_sec=0.0,
+            end_sec=1.0,
+            duration_sec=1.0,
+            status="ready",
+        )
+    )
+    _make_video(store.match_video_path("m3d"), seconds=1.0, with_audio=True)
+    scenes_dir = store.match_dir("m3d") / "scenes"
+    scenes_dir.mkdir(parents=True, exist_ok=True)
+    sc = dict(
+        start=0.2,
+        end=0.6,
+        fps=30.0,
+        camera=dict(position=[76.0, 500.0, 140.0], forward=[0.0, -0.95, -0.3], fov=40.0),
+        ball=[[76.0, 20.0 + 18.0 * i, 26.0] for i in range(13)],
+        events=[dict(kind="hit", time=0.2, at=[76.0, 20.0, 26.0])],
+    )
+    (scenes_dir / "plan.json").write_text(
+        json.dumps(dict(rallies=[dict(rally=0, scene=sc)])), encoding="utf-8"
+    )
+
+    with TestClient(app) as client:
+        r_ok = client.post(
+            "/api/matches/m3d/scenes/0/export",
+            json=dict(vertical=True, camera_mode="cinematic", show_speed=True),
+        )
+        assert r_ok.status_code == 200
+        assert r_ok.headers["content-type"] == "video/mp4"
+        assert "liga-jornada-7-jugada-1-3d-reel.mp4" in r_ok.headers.get("content-disposition", "")
+        assert len(r_ok.content) > 5_000
+
+        r_404 = client.post(
+            "/api/matches/m3d/scenes/99/export",
+            json=dict(vertical=False, camera_mode="wide", show_speed=True),
+        )
+        assert r_404.status_code == 404

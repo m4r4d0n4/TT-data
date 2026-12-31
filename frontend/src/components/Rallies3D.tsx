@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type RefObject } from "react";
-import { api, type Scenes, type Spin } from "../api/client";
+import { ApiError, api, type Scenes, type Spin } from "../api/client";
 import { fmtTime } from "../util/time";
 import { Scene3D } from "./Scene3D";
 
@@ -14,6 +14,13 @@ export function Rallies3D({ id, video, gaps = true }: Props) {
   const [mode, setMode] = useState<Mode>(gaps ? "match" : "rallies");
   const [covered, setCovered] = useState(true);
   const [error, setError] = useState("");
+  const [clipVert, setClipVert] = useState(false);
+  const [clipCam, setClipCam] = useState<"cinematic" | "wide" | "follow">("cinematic");
+  const [clipSpeed, setClipSpeed] = useState(true);
+  const [clipSlow, setClipSlow] = useState(false);
+  const [clipPlayers, setClipPlayers] = useState(false);
+  const [clipBusy, setClipBusy] = useState(false);
+  const [clipError, setClipError] = useState("");
   const working = scenes?.state === "working", finished = scenes?.state === "done";
 
   useEffect(() => {
@@ -103,6 +110,74 @@ export function Rallies3D({ id, video, gaps = true }: Props) {
           : working ? "Solo bola mientras se preparan los jugadores." : "Solo bola. Jugadores no disponibles."}</p>}
       <Scene3D key={id} id={id} bodiesReady={scenes?.bodies_ready} ready={scenes?.ready.includes(part)} rally={part} video={video} next={mode === "repeat" ? undefined : after} flow={mode === "match"} spins={scenes?.spins}
         onEnd={mode === "rallies" && after !== undefined ? () => setChosen(after) : undefined}/>
+      {shown && (
+        <details className="export-3d-rally">
+          <summary>Exportar esta jugada en 3D (MP4)</summary>
+          <div className="export-3d-body">
+            <p className="muted small">
+              Genera un vídeo 100 % 3D limpio de esta jugada entera (solo bola con velocidad en km/h y audio real).
+            </p>
+            <div className="choices two" role="group" aria-label="Formato del vídeo">
+              <button type="button" aria-pressed={!clipVert} disabled={clipBusy} onClick={() => setClipVert(false)}>
+                Horizontal 16:9
+              </button>
+              <button type="button" aria-pressed={clipVert} disabled={clipBusy} onClick={() => setClipVert(true)}>
+                Vertical 9:16 (Reels)
+              </button>
+            </div>
+            <div className="choices three" role="group" aria-label="Cámara 3D">
+              <button type="button" aria-pressed={clipCam === "cinematic"} disabled={clipBusy} onClick={() => setClipCam("cinematic")}>
+                Cinematográfica
+              </button>
+              <button type="button" aria-pressed={clipCam === "wide"} disabled={clipBusy} onClick={() => setClipCam("wide")}>
+                3/4 limpio
+              </button>
+              <button type="button" aria-pressed={clipCam === "follow"} disabled={clipBusy} onClick={() => setClipCam("follow")}>
+                Seguir bola
+              </button>
+            </div>
+            <label className="export-check">
+              <input type="checkbox" checked={clipSpeed} disabled={clipBusy} onChange={e => setClipSpeed(e.target.checked)} />{" "}
+              Mostrar velocidad (km/h) sobre la bola
+            </label>
+            <label className="export-check">
+              <input type="checkbox" checked={clipSlow} disabled={clipBusy} onChange={e => setClipSlow(e.target.checked)} />{" "}
+              Cámara lenta (0,55×)
+            </label>
+            {scenes?.bodies_ready && scenes.ready.includes(part) && (
+              <label className="export-check">
+                <input type="checkbox" checked={clipPlayers} disabled={clipBusy} onChange={e => setClipPlayers(e.target.checked)} />{" "}
+                Incluir jugadores 3D
+              </label>
+            )}
+            <button
+              type="button"
+              className="primary"
+              disabled={clipBusy}
+              onClick={async () => {
+                setClipBusy(true);
+                setClipError("");
+                try {
+                  await api.download3DRallyClip(id, part, {
+                    vertical: clipVert,
+                    camera_mode: clipCam,
+                    show_speed: clipSpeed,
+                    slow_mo: clipSlow,
+                    include_players: clipPlayers && Boolean(scenes?.bodies_ready && scenes.ready.includes(part)),
+                  });
+                } catch (e) {
+                  setClipError(e instanceof ApiError ? e.message : "No se pudo generar el vídeo.");
+                } finally {
+                  setClipBusy(false);
+                }
+              }}
+            >
+              {clipBusy ? "Preparando vídeo 3D…" : "Descargar vídeo 3D"}
+            </button>
+            {clipError && <p className="error small">{clipError}</p>}
+          </div>
+        </details>
+      )}
     </>}
     {spins.some(s => s.spin) && <>
       <h4>Efecto de los golpes</h4>

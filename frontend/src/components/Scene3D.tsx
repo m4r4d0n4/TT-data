@@ -9,7 +9,7 @@ import { useClip } from "../hooks/useClip";
 const WIDTH = 152.5, LENGTH = 274, NET = 15.25, FLOOR = -76;
 const views = ["3/4 limpio", "Seguir bola", "Vídeo", "Arriba", "Lado", "Tus ojos", "Rival"] as const;
 type View = (typeof views)[number];
-const colours = { me: 0x61dfbd, rival: 0xff9d45 };
+const colours = { me: 0x16a085, rival: 0xe06d38 };
 /** The scene is in centimetres with z upwards; three.js wants y upwards. */
 const vec = ([x, y, z]: Point3) => new THREE.Vector3(x, z, y);
 
@@ -30,13 +30,17 @@ function player(body: Body, shirt: number) {
     Float32Array.from(packed, (v, i) => v / 65535 * body.size + body.origin[i % 3]), 3));
   geometry.setAttribute("skinIndex", new THREE.BufferAttribute(new Uint8Array(bytes(body.bones)), 4));
   geometry.setAttribute("skinWeight", new THREE.BufferAttribute(new Uint8Array(bytes(body.weights)), 4, true));
-  const tints = [0xd9a583, shirt, 0x232c37, 0xe8edf2, 0x33251c, 0xf4f6f8].map(c => new THREE.Color(c));
+  const tints = [0x394456, shirt, 0x1e242e, 0xd8e2ec, 0x272f3c, 0xf1f5f9].map(c => new THREE.Color(c));
   const colours = new Float32Array(cloth.length * 3);
   cloth.forEach((kind, i) => tints[kind].toArray(colours, i * 3));
   geometry.setAttribute("color", new THREE.BufferAttribute(colours, 3));
   geometry.setIndex(new THREE.BufferAttribute(new Uint16Array(bytes(body.faces)), 1));
   geometry.computeVertexNormals();
-  const skin = new THREE.SkinnedMesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .8 }));
+  const skin = new THREE.SkinnedMesh(geometry, new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: .56,
+    metalness: .12,
+  }));
   skin.castShadow = true;
   skin.frustumCulled = false; // its bounds are those of the resting pose
 

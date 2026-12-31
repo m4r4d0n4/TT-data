@@ -288,7 +288,7 @@ class ExportMatchRequest(BaseModel):
     show_score: bool = True
     show_trail: bool = False
     show_3d: bool = False
-    style_3d: Literal["ball", "players"] = "ball"
+    style_3d: Literal["ball", "players"] = "players"
     camera_3d: Literal["orbit", "follow"] = "orbit"
 
 
@@ -300,11 +300,21 @@ class ExportHighlightsRequest(BaseModel):
     show_score: bool = True
     show_trail: bool = True
     show_3d: bool = True
-    style_3d: Literal["ball", "players"] = "ball"
+    style_3d: Literal["ball", "players"] = "players"
     camera_3d: Literal["orbit", "follow"] = "orbit"
     top_n: int = Field(default=8, ge=3, le=20)
     only_won: bool = True
     vertical: bool = False
+
+
+class Export3DRallyRequest(BaseModel):
+    """Request body for POST /api/matches/{match_id}/scenes/{rally}/export."""
+
+    vertical: bool = False
+    camera_mode: Literal["cinematic", "wide", "follow"] = "cinematic"
+    show_speed: bool = True
+    slow_mo: bool = False
+    include_players: bool = False
 
 
 class ExportPdfRequest(BaseModel):

@@ -13,6 +13,7 @@ import json
 import math
 import wave
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
@@ -37,17 +38,12 @@ _BOLD_FONT_CANDIDATES = (
     "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
 )
 
-# Cloth palette (RGB) matching Scene3D.tsx + broadcast scorebug accents.
+SHIRT_ME_RGB = (22, 160, 133)
+SHIRT_RIVAL_RGB = (224, 109, 56)
 _CLOTH_BASE_RGB = (
-    (217, 165, 131),  # 0: skin
-    (30, 201, 151),   # 1: shirt (replaced per player)
-    (35, 44, 58),     # 2: shorts
-    (232, 237, 242),  # 3: shoes / socks
-    (48, 36, 28),     # 4: hair
-    (244, 246, 248),  # 5: accents
+    (57, 68, 86), SHIRT_ME_RGB, (30, 36, 46),
+    (216, 226, 236), (39, 47, 60), (216, 226, 236),
 )
-SHIRT_ME_RGB = (30, 201, 151)      # emerald teal (matches scorebug green)
-SHIRT_RIVAL_RGB = (232, 118, 67)   # warm coral-orange (matches scorebug orange)
 
 
 @dataclass(frozen=True)
@@ -79,7 +75,7 @@ class BulletTimePlan:
     scene: dict
     bodies: dict[str, BodyMesh] | None
     orbit_deg: float = 118.0
-    style: str = "ball"         # "ball" (clean Hawk-Eye ball-only) or "players"
+    style: str = "players"         # "ball" (clean Hawk-Eye ball-only) or "players"
     camera_mode: str = "orbit"  # "orbit" (3/4 orbit) or "follow" (ball-tracking close-up)
 
 
@@ -398,7 +394,7 @@ def pick_bullet_time_plan(
     clip_bounds: dict[int, tuple[float, float]],
     shots_by_rally: dict[int, list[dict]],
     *,
-    style: str = "ball",
+    style: str = "players",
     camera_mode: str = "orbit",
 ) -> BulletTimePlan | None:
     """Pick the single most epic climax shot among the selected rallies for a 3D transition."""
@@ -583,6 +579,7 @@ def _draw_triangles(
     fov_deg: float,
     *,
     cull_backfaces: bool = True,
+    rim_bgr: tuple[float, float, float] | None = None,
 ) -> None:
     """Fast vectorized 3D directional + rim shaded Painter's algorithm rasterizer."""
     h, w = canvas.shape[:2]
@@ -658,12 +655,9 @@ def _draw_triangles(
     diff_fill = np.clip(nrm @ fill_dir, 0.0, 1.0)
     hemi = 0.5 + 0.5 * nrm[:, 1]
     intensity = 0.28 + 0.22 * hemi + 0.58 * diff_key + 0.20 * diff_fill
-    rim = np.power(np.clip(1.0 - ndotv, 0.0, 1.0), 2.8) * 38.0
-
-    shaded = np.empty_like(bgr_vis)
-    shaded[:, 0] = np.clip(bgr_vis[:, 0] * intensity + rim * 1.15, 0, 255)
-    shaded[:, 1] = np.clip(bgr_vis[:, 1] * intensity + rim * 0.95, 0, 255)
-    shaded[:, 2] = np.clip(bgr_vis[:, 2] * intensity + rim * 0.70, 0, 255)
+    rim = np.maximum(0, 1 - np.abs(ndotv)) ** (2.2 if rim_bgr else 2.8)
+    light = np.asarray(rim_bgr or (43.7, 36.1, 26.6))
+    shaded = np.clip(bgr_vis * intensity[:, None] + rim[:, None] * light, 0, 255)
 
     # Depth sort back-to-front (Painter's algorithm)
     order = np.argsort(-z_vis.mean(axis=1))
@@ -840,6 +834,7 @@ def _draw_ball_and_3d_ribbon(
     up: np.ndarray,
     forward: np.ndarray,
     fov_deg: float,
+    show_speed: bool = False,
 ) -> None:
     """Draw a glowing 3D comet trajectory ribbon and illuminated 3D ball sphere."""
     h, w = canvas.shape[:2]
@@ -920,6 +915,51 @@ def _draw_ball_and_3d_ribbon(
                 cv2.circle(canvas, center, radius + 1, (62, 190, 255), -1, cv2.LINE_AA)
                 cv2.circle(canvas, center, radius, (255, 255, 255), -1, cv2.LINE_AA)
 
+                if show_speed and hit_frames and 0 <= center[0] < w and 0 <= center[1] < h:
+                    speed = _stroke_speed(scene, hit)
+                    if speed >= 10:
+                        kmh = min(145, max(12, round(speed)))
+                        size = min(w, h, max(44, round(96 * min(w, h) / 1080)))
+                        ring = _speed_ring(kmh, min(16, round(kmh / 4)), size)
+                        x = int(np.clip(center[0] - size // 2, 0, w - size))
+                        y = int(np.clip(center[1] - radius - size * 1.14, 0, h - size))
+                        roi = canvas[y : y + size, x : x + size]
+                        alpha = ring[..., 3:] / 255
+                        roi[:] = roi * (1 - alpha) + ring[..., 2::-1] * alpha
+
+
+def _stroke_speed(scene, hit):
+    fps = float(scene.get("fps") or 30)
+    first = max(0, math.ceil(hit - 1e-6))
+    stop = first + 5
+    for event in scene.get("events", ()):
+        if event["kind"] == "hit":
+            frame = (event["time"] - scene["start"]) * fps
+            if frame > hit + 1e-6:
+                stop = min(stop, math.floor(frame + 1e-6))
+    points = scene["ball"][first : stop + 1]
+    steps = [
+        math.dist(a, b)
+        for a, b in zip(points, points[1:], strict=False)
+        if a is not None and b is not None
+    ]
+    return float(np.median(steps)) * fps * 0.036 if steps else 0
+
+
+@lru_cache(maxsize=256)
+def _speed_ring(kmh, bucket, size):
+    d = size * 2
+    image = Image.new("RGBA", (d, d))
+    draw = ImageDraw.Draw(image)
+    edge = (255, round(211 - 89 * bucket / 16), round(77 - 51 * bucket / 16))
+    draw.ellipse((1, 1, d - 2, d - 2), (28, 22, 18, 224), edge, max(2, round(d * 0.026)))
+    path = next((p for p in _BOLD_FONT_CANDIDATES if Path(p).is_file()), None)
+    for label, y, scale in [(str(kmh), 0.40, 0.34 if kmh >= 100 else 0.40), ("km/h", 0.73, 0.16)]:
+        px = max(1, round(d * scale))
+        font = ImageFont.truetype(path, px) if path else ImageFont.load_default(size=px)
+        draw.text((size, d * y), label, "white", font=font, anchor="mm")
+    return np.asarray(image.resize((size, size), Image.Resampling.LANCZOS))
+
 
 def render_3d_badge(video_height: int = 1080) -> np.ndarray:
     """Render a minimal frosted ``3D REPLAY`` RGBA pill (no speed/spin text)."""
@@ -987,6 +1027,7 @@ def render_3d_frame(
     width: int,
     height: int,
     backdrop: np.ndarray,
+    show_speed: bool = False,
 ) -> np.ndarray:
     """Render one full 1080p 3D arena frame (table, net, skinned players, rackets & 3D ball)."""
     canvas = backdrop.copy()
@@ -1002,6 +1043,7 @@ def render_3d_frame(
 
     far_meshes: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
     near_meshes: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    rims = {}
     if bodies is not None:
         for side in ("far", "near"):
             mv = players_data.get(side)
@@ -1013,6 +1055,24 @@ def render_3d_frame(
                 pv, rv = skin_body(bm, mv, frame_pos)
             except (ValueError, KeyError, IndexError, TypeError):
                 continue
+            rims[side] = (78, 89, 29) if body_key == "me" else (28, 62, 95)
+            feet = pv[pv[:, 1] <= pv[:, 1].min() + 10]
+            origin = feet.mean(axis=0)
+            origin[1] = FLOOR + 0.5
+            uv, depth = _project_points(
+                origin[None], cam_pos, right, up, fwd, fov_deg, width, height
+            )
+            if depth[0] > 10:
+                r = round(20 * height / (depth[0] * math.tan(math.radians(fov_deg / 2))))
+                x, y = np.rint(uv[0]).astype(int)
+                left, top = max(0, x - r), max(0, y - r)
+                roi = canvas[top : max(0, y + r), left : max(0, x + r)]
+                if roi.size:
+                    dy, dx = np.ogrid[
+                        top - y : top - y + roi.shape[0], left - x : left - x + roi.shape[1]
+                    ]
+                    mask = np.maximum(0, 1 - (dx**2 + 12 * dy**2) / r**2)
+                    roi[:] = roi * (1 - 0.48 * mask[..., None] ** 2)
             entry = [
                 (pv, bm.faces, bm.face_bgr),
                 (rv, bm.racket_faces, bm.racket_bgr),
@@ -1040,7 +1100,18 @@ def render_3d_frame(
     # 1. Back-side player (behind the table)
     if back_side:
         bv, bf, bc = _merge(back_side)
-        _draw_triangles(canvas, bv, bf, bc, cam_pos, right, up, fwd, fov_deg, cull_backfaces=True)
+        _draw_triangles(
+            canvas,
+            bv,
+            bf,
+            bc,
+            cam_pos,
+            right,
+            up,
+            fwd,
+            fov_deg,
+            rim_bgr=rims["far" if cam_on_near else "near"],
+        )
 
     # 2. Table under-structure (legs & apron), then blue table top + white lines & bounce rings
     uv_u, uf_u, uc_u = _TABLE_UNDER
@@ -1050,12 +1121,23 @@ def render_3d_frame(
     _draw_table_lines_and_bounces(canvas, scene, t_scene, cam_pos, right, up, fwd, fov_deg)
 
     # 3. Translucent net across the middle of the table
-    _draw_ball_and_3d_ribbon(canvas, scene, frame_pos, cam_pos, right, up, fwd, fov_deg)
+    _draw_ball_and_3d_ribbon(canvas, scene, frame_pos, cam_pos, right, up, fwd, fov_deg, show_speed)
 
     # 4. Front-side player draws cleanly over the table & net
     if front_side:
         fv, ff, fc = _merge(front_side)
-        _draw_triangles(canvas, fv, ff, fc, cam_pos, right, up, fwd, fov_deg, cull_backfaces=True)
+        _draw_triangles(
+            canvas,
+            fv,
+            ff,
+            fc,
+            cam_pos,
+            right,
+            up,
+            fwd,
+            fov_deg,
+            rim_bgr=rims["near" if cam_on_near else "far"],
+        )
 
     return canvas
 
@@ -1148,3 +1230,38 @@ def write_bullet_time_audio(path: Path, duration_sec: float, sample_rate: int = 
         wf.setsampwidth(2)
         wf.setframerate(sample_rate)
         wf.writeframes(stereo.tobytes())
+
+
+def full_rally_camera_pose(
+    scene: dict, t_scene: float, *, camera_mode: str = "cinematic", aspect: float = 16 / 9
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Pan around the table and ease into the fastest stroke."""
+    start, end = scene["start"], scene["end"]
+    fps = float(scene.get("fps") or 30)
+    elapsed = t_scene - start
+    duration = max(0.001, end - start)
+    angle = math.radians((24 if aspect < 1 else 50) + 16 * smoothstep(elapsed / duration) - 8)
+    wide = CENTER.copy()
+    wide[1] = -9
+    radius = 420 * max(1, 1.14 / aspect)
+    offset = np.array([math.sin(angle), 0.54, math.cos(angle)]) * radius
+    blend = 0.0
+    if camera_mode == "follow":
+        blend = 1.0
+    elif camera_mode == "cinematic":
+        hits = [e["time"] - start for e in scene.get("events", ()) if e["kind"] == "hit"]
+        peak = max(hits, key=lambda t: _stroke_speed(scene, t * fps), default=duration / 2)
+        half = min(0.7, duration / 2)
+        peak = np.clip(peak + 0.13, half, duration - half)
+        blend = smoothstep((half - abs(elapsed - peak)) / (0.78 * half))
+    elif camera_mode != "wide":
+        raise ValueError("Modo de cámara desconocido")
+    if not blend:
+        return wide + offset, _norm(-offset), 40.0
+    samples = [_ball_at(scene["ball"], (elapsed + i / 40) * fps) for i in range(-4, 5)]
+    visible = [p for p in samples if p is not None]
+    focus = 0.90 * np.mean(visible, axis=0) + 0.10 * CENTER if visible else CENTER
+    close = np.array([195.0, 68.0, 78.0]) * max(1, 0.84 / aspect)
+    target = wide + blend * (focus - wide)
+    offset += blend * (close - offset)
+    return target + offset, _norm(-offset), 40 - 6 * blend
