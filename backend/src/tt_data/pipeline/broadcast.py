@@ -740,9 +740,9 @@ def _render_clip_with_overlay(
                             overlay.draw_ball_trail(resume_bgr, ov, t_abs)
                         assert enter_frame is not None
                         fh, fw = enter_frame.shape[:2]
-                        backdrop = scene3d.make_studio_backdrop(fw, fh)
+                        backdrop = scene3d.make_video_backdrop(enter_frame, fw, fh)
                         sc = bullet_plan.scene
-                        bodies = bullet_plan.bodies
+                        bodies = bullet_plan.bodies if bullet_plan.style == "players" else None
                         p0, f0, fov0 = scene3d.orbit_camera_pose(sc["camera"], 0.0)
 
                         # Phase 1: seamless crossfade from real video into exact aligned 3D world
@@ -778,7 +778,9 @@ def _render_clip_with_overlay(
                                 + (bullet_plan.t_resume - bullet_plan.t_enter) * u
                             )
                             pos, fwd, fov = scene3d.orbit_camera_pose(
-                                sc["camera"], u, bullet_plan.orbit_deg
+                                sc["camera"], u, bullet_plan.orbit_deg,
+                                camera_mode=bullet_plan.camera_mode, scene=sc,
+                                t_scene=t_sc, aspect=fw / fh,
                             )
                             img3d = scene3d.render_3d_frame(
                                 sc, bodies, t_sc, pos, fwd, fov, fw, fh, backdrop

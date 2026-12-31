@@ -468,22 +468,22 @@ def pick_bullet_time_plan(
     return best[1] if best else None
 
 
+def make_video_backdrop(frame_bgr: np.ndarray | None, w: int, h: int) -> np.ndarray:
+    """Prepare a low-frequency warm vignette once per replay."""
+    scale = 120 / max(w, h)
+    size = max(1, round(w * scale)), max(1, round(h * scale))
+    y, x = np.ogrid[-1 : 1 : complex(size[1]), -1 : 1 : complex(size[0])]
+    vignette = np.maximum(0.28, 1 - 0.38 * (x * x + y * y))
+    if frame_bgr is None:
+        base = (1 - 0.25 * y[..., None]) * np.array([43, 46, 49])
+    else:
+        small = cv2.resize(frame_bgr, size, interpolation=cv2.INTER_AREA)
+        base = cv2.GaussianBlur(small, (0, 0), 5) * np.array([0.36, 0.39, 0.41])
+    return cv2.resize((base * vignette[..., None]).astype(np.uint8), (w, h))
+
+
 def make_studio_backdrop(width: int, height: int) -> np.ndarray:
-    """Create a rich dark broadcast arena gradient with a soft overhead spotlight."""
-    ys = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
-    xs = np.linspace(-1.0, 1.0, width, dtype=np.float32)[None, :]
-    # Deep broadcast navy vertical gradient (BGR)
-    top = np.array([34.0, 21.0, 12.0], dtype=np.float32)
-    bot = np.array([58.0, 38.0, 20.0], dtype=np.float32)
-    grad = top * (1.0 - ys[..., None]) + bot * ys[..., None]
-    grad = np.broadcast_to(grad, (height, width, 3)).copy()
-    # Soft radial arena spotlight centered on the table area
-    r2 = (xs * 0.95) ** 2 + ((ys - 0.52) * 1.45) ** 2
-    spot = np.exp(-r2 * 2.2) * 26.0
-    grad[..., 0] += spot * 1.25
-    grad[..., 1] += spot * 0.90
-    grad[..., 2] += spot * 0.55
-    return np.clip(grad, 0, 255).astype(np.uint8)
+    return make_video_backdrop(None, width, height)
 
 
 def _static_table_geometry() -> tuple[
@@ -494,12 +494,28 @@ def _static_table_geometry() -> tuple[
     x_mid, z_mid = WIDTH * 0.5, LENGTH * 0.5
     under_parts = [
         # Dark slate under-frame apron (sits cleanly below the 2.5 cm top slab)
-        _build_box((x_mid, -7.5, z_mid), (WIDTH - 24.0, 6.0, LENGTH - 32.0), (36, 28, 20)),
+        _build_box((x_mid, -7.5, z_mid), (WIDTH - 24.0, 6.0, LENGTH - 32.0), (44, 32, 26)),
     ]
     for lx in (16.0, WIDTH - 16.0):
         for lz in (36.0, LENGTH - 36.0):
             under_parts.append(
-                _build_box((lx, FLOOR * 0.5 - 2.0, lz), (5.5, -FLOOR - 4.0, 5.5), (44, 34, 24))
+                _build_box((lx, FLOOR * 0.5 + 2.0, lz), (5.5, -FLOOR - 12.0, 5.5), (19, 17, 16))
+            )
+            axis = np.array([0, 42, math.copysign(57, z_mid - lz)])
+            under_parts.extend(
+                [
+                    _build_cylinder(
+                        np.array([lx, -52, lz]) + axis / 2,
+                        axis,
+                        1.65,
+                        np.linalg.norm(axis),
+                        8,
+                        (32, 29, 26),
+                    ),
+                    _build_cylinder(
+                        np.array([lx, FLOOR + 5, lz]), np.array([1, 0, 0]), 5, 5, 16, (22, 20, 19)
+                    ),
+                ]
             )
     vs, fs, cs = [], [], []
     offset = 0
@@ -510,7 +526,10 @@ def _static_table_geometry() -> tuple[
         offset += len(v)
     under = (np.vstack(vs), np.vstack(fs), np.vstack(cs))
     # Deep WTT broadcast blue table top (subdivided 4x6 for clean perspective)
-    top = _build_box((x_mid, -1.25, z_mid), (WIDTH, 2.5, LENGTH), (168, 82, 34), subdiv_xz=(4, 6))
+    top = _build_box((x_mid, -1.25, z_mid), (WIDTH, 2.5, LENGTH), (153, 83, 32), subdiv_xz=(8, 14))
+    verts, faces, colors = top
+    centers = verts[faces].mean(axis=1)
+    colors *= (0.84 + 0.08 * centers[:, 0] / WIDTH + 0.10 * centers[:, 2] / LENGTH)[:, None]
     return under, top
 
 
@@ -547,72 +566,6 @@ def _camera_basis(
     right = _norm(np.cross(fwd, world_up))
     up = np.cross(right, fwd)
     return right, up, fwd
-
-
-def _draw_floor_and_grid(
-    canvas: np.ndarray,
-    cam_pos: np.ndarray,
-    right: np.ndarray,
-    up: np.ndarray,
-    forward: np.ndarray,
-    fov_deg: float,
-) -> None:
-    """Draw a sleek dark-teal arena floor with subtle perspective broadcast lines."""
-    h, w = canvas.shape[:2]
-    x0, x1 = WIDTH * 0.5 - 680.0, WIDTH * 0.5 + 680.0
-    z0, z1 = LENGTH * 0.5 - 760.0, LENGTH * 0.5 + 760.0
-    # Draw subdivided floor tiles (10x10) so quads stay cleanly in front of the camera
-    xs = np.linspace(x0, x1, 11, dtype=np.float32)
-    zs = np.linspace(z0, z1, 11, dtype=np.float32)
-    grid_pts = np.array(
-        [[x, FLOOR, z] for z in zs for x in xs],
-        dtype=np.float32,
-    )
-    uv, cz = _project_points(grid_pts, cam_pos, right, up, forward, fov_deg, w, h)
-    uv_g = uv.reshape(11, 11, 2)
-    cz_g = cz.reshape(11, 11)
-
-    floor_col = (52, 42, 22)  # sleek dark teal-slate court floor
-    for iz in range(10):
-        for ix in range(10):
-            z_quad = (cz_g[iz, ix], cz_g[iz, ix + 1], cz_g[iz + 1, ix + 1], cz_g[iz + 1, ix])
-            if min(z_quad) <= 10.0:
-                continue
-            poly = np.round(
-                [uv_g[iz, ix], uv_g[iz, ix + 1], uv_g[iz + 1, ix + 1], uv_g[iz + 1, ix]]
-            ).astype(np.int32)
-            cv2.fillConvexPoly(canvas, poly, floor_col)
-
-    # Subtle arena court lines on floor
-    line_col = (74, 62, 36)
-    for iz in range(11):
-        for ix in range(10):
-            if cz_g[iz, ix] > 10.0 and cz_g[iz, ix + 1] > 10.0:
-                p1 = tuple(np.round(uv_g[iz, ix]).astype(int))
-                p2 = tuple(np.round(uv_g[iz, ix + 1]).astype(int))
-                cv2.line(canvas, p1, p2, line_col, 1, cv2.LINE_AA)
-    for ix in range(11):
-        for iz in range(10):
-            if cz_g[iz, ix] > 10.0 and cz_g[iz + 1, ix] > 10.0:
-                p1 = tuple(np.round(uv_g[iz, ix]).astype(int))
-                p2 = tuple(np.round(uv_g[iz + 1, ix]).astype(int))
-                cv2.line(canvas, p1, p2, line_col, 1, cv2.LINE_AA)
-
-    # Soft dark shadow under the table on the floor
-    sh_pts = np.array(
-        [
-            [-10.0, FLOOR + 0.3, -10.0],
-            [WIDTH + 10.0, FLOOR + 0.3, -10.0],
-            [WIDTH + 10.0, FLOOR + 0.3, LENGTH + 10.0],
-            [-10.0, FLOOR + 0.3, LENGTH + 10.0],
-        ],
-        dtype=np.float32,
-    )
-    sh_uv, sh_z = _project_points(sh_pts, cam_pos, right, up, forward, fov_deg, w, h)
-    if float(sh_z.min()) > 10.0:
-        layer = canvas.copy()
-        cv2.fillConvexPoly(layer, np.round(sh_uv).astype(np.int32), (14, 12, 8))
-        cv2.addWeighted(layer, 0.48, canvas, 0.52, 0.0, dst=canvas)
 
 
 def _draw_triangles(
@@ -745,44 +698,63 @@ def _draw_table_lines_and_bounces(
             if cz[i] > 10.0 and cz[i + 1] > 10.0:
                 p1 = tuple(np.round(uv[i]).astype(int))
                 p2 = tuple(np.round(uv[i + 1]).astype(int))
-                thick = max(1, int(round(2.4 * scale))) if a[0] != WIDTH * 0.5 else max(
-                    1, int(round(1.3 * scale))
+                thick = (
+                    max(1, int(round(2.4 * scale)))
+                    if a[0] != WIDTH * 0.5
+                    else max(1, int(round(1.3 * scale)))
                 )
                 cv2.line(canvas, p1, p2, (245, 248, 252), thick, cv2.LINE_AA)
 
-    # Illuminated recent bounce rings on the 3D table surface
-    angles = np.linspace(0.0, 2.0 * math.pi, 25, dtype=np.float32)
+    angles = np.linspace(0, math.tau, 48, endpoint=False)
+    circle = np.stack([np.cos(angles), np.zeros_like(angles), np.sin(angles)], axis=1)
+
+    def disc(x, z, radius, color, alpha=1.0, thickness=-1):
+        points = circle * radius + [x, 0.2, z]
+        uv, depth = _project_points(points, cam_pos, right, up, forward, fov_deg, w, h)
+        if depth.min() <= 10:
+            return
+        poly = np.rint(uv).astype(np.int32)
+        roi, local = _region(canvas, poly, 4)
+        if not roi.size:
+            return
+        layer = roi.copy()
+        if thickness < 0:
+            cv2.fillConvexPoly(layer, local, color, cv2.LINE_AA)
+        else:
+            cv2.polylines(layer, [local], True, color, thickness, cv2.LINE_AA)
+        cv2.addWeighted(layer, alpha, roi, 1 - alpha, 0, dst=roi)
+
+    cur = _ball_at(scene.get("ball"), (t_scene - scene["start"]) * scene["fps"])
+    if cur is not None and 0 <= cur[0] <= WIDTH and 0 <= cur[2] <= LENGTH:
+        height = max(0.0, float(cur[1]) - 2)
+        sigma = 1.5 + min(height, 100) * 0.065
+        # Concentric projected contours approximate Gaussian falloff.
+        for r in np.linspace(3, 0.3, 10):
+            disc(
+                cur[0],
+                cur[2],
+                sigma * r,
+                (8, 6, 5),
+                0.21 * r * math.exp(-0.5 * r * r) / (1 + height / 25),
+            )
+
     for ev in scene.get("events") or ():
-        if ev.get("kind") != "bounce" or not ev.get("at"):
-            continue
         age = t_scene - float(ev["time"])
-        if not (0.0 <= age <= 1.2):
+        if ev.get("kind") != "bounce" or not ev.get("at") or age < 0:
             continue
-        bx, by_w, _ = ev["at"]
-        rad = 4.5 + 8.0 * min(1.0, age / 0.5)
-        alpha = (1.0 - age / 1.2) * 0.85
-        ring3 = np.stack(
-            [
-                bx + np.cos(angles) * rad,
-                np.full_like(angles, 0.35),
-                by_w + np.sin(angles) * rad,
-            ],
-            axis=-1,
-        )
-        uv, cz = _project_points(ring3, cam_pos, right, up, forward, fov_deg, w, h)
-        if float(cz.min()) <= 10.0:
-            continue
-        layer = canvas.copy()
-        pts_i = np.round(uv).astype(np.int32).reshape(-1, 1, 2)
-        cv2.polylines(
-            layer,
-            [pts_i],
-            isClosed=True,
-            color=(75, 196, 255),
-            thickness=max(2, int(round(3.0 * scale))),
-            lineType=cv2.LINE_AA,
-        )
-        cv2.addWeighted(layer, alpha, canvas, 1.0 - alpha, 0.0, dst=canvas)
+        x, z, _ = ev["at"]
+        disc(x, z, 4.2, (255, 224, 63), 0.32)
+        disc(x, z, 2.7, (255, 224, 63))
+        if age < 0.55:
+            u = age / 0.55
+            disc(x, z, 4 + 20 * u, (255, 249, 193), 1 - smoothstep(u), max(1, round(2 * scale)))
+
+
+def _region(canvas, points, pad):
+    h, w = canvas.shape[:2]
+    x, y = np.maximum(points.min(axis=0) - pad, 0)
+    end_x, end_y = np.maximum(points.max(axis=0) + pad + 1, 0)
+    return canvas[y : min(h, end_y), x : min(w, end_x)], points - np.array([x, y], np.int32)
 
 
 def _draw_net(
@@ -805,9 +777,27 @@ def _draw_net(
     uv, cz = _project_points(quad, cam_pos, right, up, forward, fov_deg, w, h)
     if float(cz.min()) <= 10.0:
         return
-    layer = canvas.copy()
-    cv2.fillConvexPoly(layer, np.round(uv).astype(np.int32), (26, 22, 18))
-    cv2.addWeighted(layer, 0.52, canvas, 0.48, 0.0, dst=canvas)
+    roi, poly = _region(canvas, np.rint(uv).astype(np.int32), 5)
+    if not roi.size:
+        return
+    layer = roi.copy()
+    cv2.fillConvexPoly(layer, poly, (26, 22, 18), cv2.LINE_AA)
+    for a, b, c, d, count in [(0, 1, 3, 2, 70), (0, 3, 1, 2, 7)]:
+        starts = np.linspace(poly[a], poly[b], count).astype(int)
+        ends = np.linspace(poly[c], poly[d], count).astype(int)
+        for start, end in zip(starts, ends, strict=True):
+            cv2.line(layer, tuple(start), tuple(end), (114, 107, 99), 1, cv2.LINE_AA)
+    cv2.addWeighted(layer, 0.45, roi, 0.55, 0, dst=roi)
+    for a, b in [(0, 3), (1, 2)]:
+        for thickness, color in [(6, (49, 45, 41)), (2, (180, 172, 165))]:
+            cv2.line(
+                roi,
+                tuple(poly[a]),
+                tuple(poly[b]),
+                color,
+                max(1, round(thickness * scale)),
+                cv2.LINE_AA,
+            )
 
     # White top tape
     top_pts = np.linspace([x0, NET, z_net], [x1, NET, z_net], 12, dtype=np.float32)
@@ -839,54 +829,71 @@ def _draw_ball_and_3d_ribbon(
     scale = max(0.6, min(1.8, h / 1080.0))
     track = scene.get("ball") or []
     fps = float(scene.get("fps") or 30.0)
-    span_frames = int(round(0.65 * fps))
-    steps = 36
-
-    pts3: list[np.ndarray] = []
-    ages: list[float] = []
-    for s in range(steps + 1):
-        frac = s / steps
-        fp = frame_pos - (1.0 - frac) * span_frames
-        if fp < 0.0:
-            continue
-        p = _ball_at(track, fp)
-        if p is not None:
-            pts3.append(p)
-            ages.append(frac)
-
-    if len(pts3) >= 2:
-        arr3 = np.asarray(pts3, dtype=np.float32)
-        uv, cz = _project_points(arr3, cam_pos, right, up, forward, fov_deg, w, h)
-        glow = canvas.copy()
-        core = canvas.copy()
-        for i in range(len(arr3) - 1):
-            if cz[i] <= 10.0 or cz[i + 1] <= 10.0:
-                continue
-            p1 = tuple(np.round(uv[i]).astype(int))
-            p2 = tuple(np.round(uv[i + 1]).astype(int))
-            age = ages[i + 1]
-            # Perspective thickness scaling by distance
-            dist_k = max(0.55, min(2.2, 520.0 / float(cz[i + 1])))
-            w_g = max(2, int(round((2.5 + 11.0 * age) * scale * dist_k)))
-            w_c = max(1, int(round((1.0 + 4.5 * age) * scale * dist_k)))
-            # Warm golden-amber broadcast comet ribbon
-            cv2.line(glow, p1, p2, (55, 195, 255), w_g, cv2.LINE_AA)
-            cv2.line(core, p1, p2, (255, 255, 255), w_c, cv2.LINE_AA)
-        cv2.addWeighted(glow, 0.48, canvas, 0.52, 0.0, dst=canvas)
-        cv2.addWeighted(core, 0.80, canvas, 0.20, 0.0, dst=canvas)
-
     cur = _ball_at(track, frame_pos)
-    if cur is not None:
-        uv, cz = _project_points(cur[None, :], cam_pos, right, up, forward, fov_deg, w, h)
-        if cz[0] > 10.0:
-            fy = (h * 0.5) / math.tan(math.radians(fov_deg) * 0.5)
-            rad = max(4, int(round(max(2.6 * fy / float(cz[0]), 4.0 * scale))))
-            bc = tuple(np.round(uv[0]).astype(int))
-            # Soft outer halo around the ball
-            halo = canvas.copy()
-            cv2.circle(halo, bc, int(round(rad * 2.2)), (70, 215, 255), -1, cv2.LINE_AA)
-            cv2.addWeighted(halo, 0.35, canvas, 0.65, 0.0, dst=canvas)
-            cv2.circle(canvas, bc, rad, (255, 255, 255), -1, cv2.LINE_AA)
+    samples = track[: int(frame_pos) + 1]
+    points = [_vec(p) if p is not None else None for p in samples]
+    if cur is not None and frame_pos % 1:
+        points.append(cur)
+    hit = max(
+        (
+            (e["time"] - scene["start"]) * fps
+            for e in scene.get("events", [])
+            if e["kind"] == "hit" and e["time"] <= scene["start"] + frame_pos / fps
+        ),
+        default=0,
+    )
+    layers = {False: [[], []], True: [[], []]}
+    mid = LENGTH / 2
+
+    def front(z):
+        return (z - mid) * (cam_pos[2] - mid) >= 0
+
+    for i, (a, b) in enumerate(zip(points, points[1:], strict=False)):
+        if a is None or b is None:
+            continue
+        speed = float(np.linalg.norm(b - a)) * fps / min(1.0, frame_pos - i)
+        k = min(1.0, speed / 1800)
+        color = (round(77 - 51 * k), round(211 - 89 * k), 255)
+        active = int(i >= int(hit))
+        if (a[2] - mid) * (b[2] - mid) < 0:
+            cross = a + (b - a) * ((mid - a[2]) / (b[2] - a[2]))
+            layers[front(a[2])][active].append((a, cross, color))
+            a = cross
+        layers[front((a[2] + b[2]) / 2)][active].append((a, b, color))
+
+    fy = h * 0.5 / math.tan(math.radians(fov_deg) * 0.5)
+    for near, groups in layers.items():
+        if near:
+            _draw_net(canvas, cam_pos, right, up, forward, fov_deg)
+        for active, segments in enumerate(groups):
+            if not segments:
+                continue
+            xyz = np.array([(a, b) for a, b, _ in segments]).reshape(-1, 3)
+            uv, depth = _project_points(xyz, cam_pos, right, up, forward, fov_deg, w, h)
+            pixels = np.rint(uv).astype(np.int32).reshape(-1, 2, 2)
+            roi, local = _region(canvas, pixels.reshape(-1, 2), 32)
+            if not roi.size:
+                continue
+            strokes = []
+            for j, (a, b) in enumerate(local.reshape(-1, 2, 2)):
+                z = min(depth[2 * j : 2 * j + 2])
+                if z > 10:
+                    thick = max(1, min(18, round((1.5 if active else 1.0) * fy / z)))
+                    strokes.append((tuple(a), tuple(b), segments[j][2], thick))
+            for extra, opacity in [(8, 0.10), (4, 0.18), (0, 1.0)] if active else [(0, 0.2)]:
+                layer = roi.copy() if opacity < 1 else roi
+                for a, b, color, thick in strokes:
+                    cv2.line(layer, a, b, color, thick + round(extra * scale), cv2.LINE_AA)
+                if layer is not roi:
+                    cv2.addWeighted(layer, opacity, roi, 1 - opacity, 0, dst=roi)
+
+        if cur is not None and front(cur[2]) == near:
+            uv, depth = _project_points(cur[None, :], cam_pos, right, up, forward, fov_deg, w, h)
+            if depth[0] > 10:
+                radius = max(4, round(2.2 * fy / depth[0]))
+                center = tuple(np.rint(uv[0]).astype(int))
+                cv2.circle(canvas, center, radius + 1, (62, 190, 255), -1, cv2.LINE_AA)
+                cv2.circle(canvas, center, radius, (255, 255, 255), -1, cv2.LINE_AA)
 
 
 def render_3d_badge(video_height: int = 1080) -> np.ndarray:
@@ -960,7 +967,6 @@ def render_3d_frame(
     canvas = backdrop.copy()
     right, up, fwd = _camera_basis(cam_pos, cam_forward)
 
-    _draw_floor_and_grid(canvas, cam_pos, right, up, fwd, fov_deg)
 
     fps = float(scene.get("fps") or 30.0)
     frame_pos = max(0.0, (t_scene - float(scene["start"])) * fps)
@@ -1019,15 +1025,13 @@ def render_3d_frame(
     _draw_table_lines_and_bounces(canvas, scene, t_scene, cam_pos, right, up, fwd, fov_deg)
 
     # 3. Translucent net across the middle of the table
-    _draw_net(canvas, cam_pos, right, up, fwd, fov_deg)
+    _draw_ball_and_3d_ribbon(canvas, scene, frame_pos, cam_pos, right, up, fwd, fov_deg)
 
     # 4. Front-side player draws cleanly over the table & net
     if front_side:
         fv, ff, fc = _merge(front_side)
         _draw_triangles(canvas, fv, ff, fc, cam_pos, right, up, fwd, fov_deg, cull_backfaces=True)
 
-    # 5. Glowing 3D ball trajectory ribbon & sphere on top so the ball always pops clearly
-    _draw_ball_and_3d_ribbon(canvas, scene, frame_pos, cam_pos, right, up, fwd, fov_deg)
     return canvas
 
 
@@ -1035,6 +1039,11 @@ def orbit_camera_pose(
     scene_cam: dict,
     orbit_frac: float,
     orbit_deg: float = 118.0,
+    *,
+    camera_mode: str = "orbit",
+    scene: dict | None = None,
+    t_scene: float = 0.0,
+    aspect: float = 16 / 9,
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """Compute smooth Matrix-style camera orbit starting & ending at exact real video camera."""
     pos0 = _vec(scene_cam["position"])
@@ -1045,30 +1054,39 @@ def orbit_camera_pose(
     dist0 = max(120.0, float(np.dot(CENTER - pos0, fwd0)))
     target0 = pos0 + fwd0 * dist0
 
-    # sin(pi * smoothstep(u)) starts at 0, peaks at 1 in the middle, returns smoothly to 0!
-    sweep = math.sin(math.pi * smoothstep(orbit_frac))
-    theta = math.radians(orbit_deg) * sweep
+    if orbit_frac <= 0 or orbit_frac >= 1:
+        return pos0, fwd0, fov0
+    sweep = math.sin(math.pi * orbit_frac) ** 2
+    follow = camera_mode == "follow"
+    focus = CENTER.copy()
+    if follow and scene:
+        fp = (t_scene - scene["start"]) * scene["fps"]
+        nearby = [_ball_at(scene["ball"], fp + i) for i in (-1, -0.5, 0, 0.5, 1)]
+        visible = [p for p in nearby if p is not None]
+        if visible:
+            focus = 0.88 * np.mean(visible, axis=0) + 0.12 * CENTER
+    elif not follow:
+        focus[1] = -12
     rel = pos0 - CENTER
-    # Rotate horizontally around Y axis (up) through table CENTER
-    c, s = math.cos(theta), math.sin(theta)
-    rot_rel = np.array(
+    angle = math.atan2(rel[0], rel[2])
+    goal = math.radians(72 if follow else 48) * math.copysign(1, rel[0])
+    if rel[2] < 0:
+        goal = math.copysign(math.pi, goal) - goal
+    angle += sweep * (goal - angle) * min(1.0, abs(orbit_deg) / 90)
+    radius = (235 if follow else 430) * max(1.0, (0.75 if follow else 1.24) / aspect)
+    distance = (1 - sweep) * math.hypot(rel[0], rel[2]) + sweep * radius
+    pos = CENTER + np.array(
         [
-            rel[0] * c - rel[2] * s,
-            rel[1],
-            rel[0] * s + rel[2] * c,
+            distance * math.sin(angle),
+            (1 - sweep) * rel[1] + sweep * radius * (0.32 if follow else 0.49),
+            distance * math.cos(angle),
         ],
         dtype=np.float32,
     )
-    # Slight heroic push-in & elevation settle during peak orbit for cinematic drama
-    zoom = 1.0 - 0.26 * sweep
-    rot_rel = rot_rel * zoom
-    rot_rel[1] = rot_rel[1] * (1.0 - 0.10 * sweep) + 22.0 * sweep
-    pos = CENTER + rot_rel
-
-    target = (1.0 - sweep) * target0 + sweep * CENTER
-    fwd = _norm(target - pos)
-    fov = fov0 * (1.0 - 0.06 * sweep)
-    return pos, fwd, fov
+    if follow:
+        pos += sweep * (focus - CENTER)
+    target = (1 - sweep) * target0 + sweep * focus
+    return pos, _norm(target - pos), (1 - sweep) * fov0 + sweep * (34 if follow else 40)
 
 
 def write_bullet_time_audio(path: Path, duration_sec: float, sample_rate: int = 48000) -> None:
