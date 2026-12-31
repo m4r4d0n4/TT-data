@@ -1,8 +1,8 @@
 """Professional 2-page A4 PDF match report generator (pure Pillow, zero extra deps).
 
 Designed for club & league players to share directly via WhatsApp / email with their coach
-or teammates: crisp broadcast header, KPI strip, prioritized focus areas, serve/receive/3rd-ball
-tactics, full-court shot & miss maps, and weekly practice takeaways.
+or teammates: quiet light web-matched editorial header, open KPI strip, prioritized focus areas,
+serve/receive/3rd-ball tactics, perspective court & miss maps, and weekly practice takeaways.
 """
 
 from __future__ import annotations
@@ -549,7 +549,15 @@ def _render_page_1(
     f_tip = _font(17)
     f_badge = _font(15, bold=True)
 
-    title_lines = _wrap(draw, title, f_title, 700, max_lines=2)
+    stats = report_mod.match_summary(rep)
+    games = rep.get("games") or stats.get("games") or []
+    sets_me = sum(1 for a, b in games if a > b)
+    sets_rv = sum(1 for a, b in games if b > a)
+
+    pill_widths = [int(draw.textlength(f"{a}–{b}", font=f_pill)) + 18 for a, b in games[:7]]
+    total_pw = sum(pill_widths) + 8 * max(0, len(pill_widths) - 1) if pill_widths else 0
+    title_max_w = max(360, min(700, PAGE_W - 2 * MARGIN - total_pw - 24))
+    title_lines = _wrap(draw, title, f_title, title_max_w, max_lines=2)
     ty = y
     for line in title_lines:
         draw.text((MARGIN, ty), line, fill=INK, font=f_title)
@@ -567,11 +575,6 @@ def _render_page_1(
     draw.ellipse((rv_x, my_y + 6, rv_x + 12, my_y + 18), fill=RIVAL)
     draw.text((rv_x + 20, my_y), r_short, fill=INK, font=f_pname)
 
-    stats = report_mod.match_summary(rep)
-    games = rep.get("games") or stats.get("games") or []
-    sets_me = sum(1 for a, b in games if a > b)
-    sets_rv = sum(1 for a, b in games if b > a)
-
     score_str = (
         f"{sets_me} – {sets_rv}"
         if games
@@ -581,8 +584,6 @@ def _render_page_1(
     draw.text((PAGE_W - MARGIN - sw, y - 4), score_str, fill=INK, font=f_score_big)
 
     if games:
-        pill_widths = [int(draw.textlength(f"{a}–{b}", font=f_pill)) + 18 for a, b in games[:7]]
-        total_pw = sum(pill_widths) + 8 * max(0, len(pill_widths) - 1)
         px = PAGE_W - MARGIN - total_pw
         py = y + 66
         for (a, b), pw in zip(games[:7], pill_widths, strict=True):
@@ -663,7 +664,7 @@ def _render_page_1(
                 draw,
                 (MARGIN, y, PAGE_W - MARGIN, y + card_h),
                 fill=PANEL,
-                accent_left=RIVAL if idx == 0 else (180, 130, 80),
+                accent_left=RIVAL if idx == 0 else BORDER,
             )
             draw.text((MARGIN + 22, y + 14), hl, fill=INK, font=f_h3)
 
@@ -822,7 +823,7 @@ def _render_page_1(
 def _court_project(
     x_cm: float, past_cm: float, height_cm: float, x0: int, y0: int, w: int, h: int
 ) -> tuple[int, int]:
-    """Exact perspective projection from Court.tsx scaled into ``(w, h)``."""
+    """Exact uniform-scale perspective projection from Court.tsx centered in ``(w, h)``."""
     behind, above, ahead, down = 480.0, 760.0, 0.526, 0.851
     away = past_cm + behind
     below = above - height_cm
@@ -830,7 +831,10 @@ def _court_project(
     up = away * down - below * ahead
     sx = min(351.0, max(9.0, 180.0 + (x_cm - TABLE_WIDTH_CM / 2.0) / depth * 1063.0))
     sy = min(461.0, max(9.0, 254.0 - up / depth * 1063.0))
-    return int(round(x0 + sx * (w / 360.0))), int(round(y0 + sy * (h / 470.0)))
+    scale = min(w / 360.0, h / 470.0)
+    ox = x0 + (w - 360.0 * scale) / 2.0
+    oy = y0 + (h - 470.0 * scale) / 2.0
+    return int(round(ox + sx * scale)), int(round(oy + sy * scale))
 
 
 def _draw_2d_shot_court(
@@ -891,17 +895,19 @@ def _draw_2d_shot_court(
     mine = [s for s in shots if s.get("mine") and s.get("ends")]
     for s in mine:
         ends = s.get("ends")
-        if ends == "in" and s.get("land"):
-            lx = min(TABLE_WIDTH_CM - 2.0, max(2.0, float(s["land"][0])))
-            ly = min(half_len - 2.0, max(16.0, float(s["land"][1])))
+        land = s.get("land")
+        miss_pt = s.get("miss")
+        if ends == "in" and isinstance(land, (list, tuple)) and len(land) >= 2:
+            lx = min(TABLE_WIDTH_CM - 2.0, max(2.0, float(land[0])))
+            ly = min(half_len - 2.0, max(16.0, float(land[1])))
             px, py = pt(lx, ly)
             r = 6
             if s.get("guess"):
                 draw.ellipse((px - r, py - r, px + r, py + r), fill=WHITE, outline=ME, width=2)
             else:
                 draw.ellipse((px - r, py - r, px + r, py + r), fill=ME, outline=WHITE, width=2)
-        elif ends == "out" and s.get("miss"):
-            px, py = pt(float(s["miss"][0]), float(s["miss"][1]))
+        elif ends == "out" and isinstance(miss_pt, (list, tuple)) and len(miss_pt) >= 2:
+            px, py = pt(float(miss_pt[0]), float(miss_pt[1]))
             d = 6
             draw.line((px - d, py - d, px + d, py + d), fill=WHITE, width=6)
             draw.line((px - d, py + d, px + d, py - d), fill=WHITE, width=6)
@@ -923,8 +929,9 @@ def _draw_2d_shot_court(
     draw.line([pt(left_n, 0.0, net_h), pt(right_n, 0.0, net_h)], fill=INK, width=3)
 
     for s in mine:
-        if s.get("ends") == "net" and s.get("miss"):
-            px, py = pt(float(s["miss"][0]), 0.0, net_h * 0.55)
+        miss_pt = s.get("miss")
+        if s.get("ends") == "net" and isinstance(miss_pt, (list, tuple)) and len(miss_pt) >= 1:
+            px, py = pt(float(miss_pt[0]), 0.0, net_h * 0.55)
             d = 5
             draw.line((px - d, py - d, px + d, py + d), fill=WHITE, width=5)
             draw.line((px - d, py + d, px + d, py - d), fill=WHITE, width=5)
@@ -971,9 +978,10 @@ def _draw_miss_heatmap_court(
     miss = [[0] * 3 for _ in range(3)]
     half_len = TABLE_LENGTH_CM * 0.5
     for i, s in enumerate(shots):
-        if s.get("mine") or not s.get("land"):
+        land = s.get("land")
+        if s.get("mine") or not isinstance(land, (list, tuple)) or len(land) < 2:
             continue
-        lx, ly = float(s["land"][0]), float(s["land"][1])
+        lx, ly = float(land[0]), float(land[1])
         c = min(2, max(0, int((TABLE_WIDTH_CM - lx) / (TABLE_WIDTH_CM / 3.0))))
         r = min(2, max(0, int(ly / (half_len / 3.0))))
         tot[r][c] += 1
