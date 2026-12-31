@@ -826,3 +826,7 @@ body:has(.live.wide) { overflow: hidden; }
 .spin-note-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
 .spin-note-row p { flex: 1 1 220px; }
 .spin-note-train { white-space: nowrap; font-weight: 600; }
+
+.export-3d { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0; }
+.export-3d label { display: grid; gap: 4px; font-size: .9rem; }
+.export-3d select { padding: 7px; border-radius: 8px; }
