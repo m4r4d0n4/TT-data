@@ -24,6 +24,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from tt_data import device
+
 logger = logging.getLogger(__name__)
 
 Progress = Callable[[float, str], None]
@@ -137,8 +139,11 @@ class PersonDetector:
         model = self._load()
         if model is None:
             return []
+        dev = device.torch_device()
         with type(self)._predict_lock:
-            result = model.predict(frame_bgr, classes=[0], conf=self.conf, verbose=False)[0]
+            result = model.predict(
+                frame_bgr, classes=[0], conf=self.conf, verbose=False, device=dev
+            )[0]
         return [
             ((int(b[0]), int(b[1]), int(b[2]), int(b[3])), float(c))
             for b, c in zip(result.boxes.xyxy.tolist(), result.boxes.conf.tolist(), strict=True)
