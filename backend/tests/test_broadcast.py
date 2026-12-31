@@ -272,3 +272,14 @@ def test_rank_best_rallies_prefers_long_fast_topspin_clutch_rallies():
 
     top_all = broadcast.rank_best_rallies(rep, top_n=3, only_won=False)
     assert [it["rally"] for it in top_all] == [1, 2, 3]
+
+    # When no rallies are won by 'me', only_won=True degrades cleanly to all played rallies.
+    no_wins = dict(
+        rallies=[
+            dict(start=1.0, serve=1.1, end=3.0, set=1, winner="rival", serving=True, strokes=4),
+            dict(start=6.0, serve=6.1, end=10.0, set=1, winner=None, serving=False, strokes=7),
+        ],
+        games=[],
+    )
+    fallback = broadcast.rank_best_rallies(no_wins, top_n=5, only_won=True)
+    assert [it["rally"] for it in fallback] == [1, 0]

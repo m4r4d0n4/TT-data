@@ -212,10 +212,11 @@ def rank_best_rallies(
     *,
     top_n: int = 8,
     only_won: bool = True,
+    duration: float = 0.0,
 ) -> list[dict]:
     """Rank the most exciting rallies of a match using length, pace, topspins and clutch score."""
     rallies = report.get("rallies") or []
-    clips = timeline_of(report, duration=0.0, show_score=True)
+    clips = timeline_of(report, duration=duration, show_score=True)
     by_rally: dict[int, list[dict]] = {}
     for s in report.get("shots") or ():
         by_rally.setdefault(int(s["rally"]), []).append(s)
@@ -496,17 +497,19 @@ def _render_clips(
     bug_video_h = 1080 if vertical else height
     margin = max(14, int(round(36 * min(2.0, max(0.55, bug_video_h / 1080.0)))))
 
-    # For 9:16 Reels/Shorts (1080x1920): full sharp court centered over dark blurred backdrop,
-    # with the TV scorebug centered neatly underneath the court so nothing covers the players.
-    fg_h = min(1920, max(2, int(round(1080 * height / max(1, width))) // 2 * 2))
+    # For 9:16 Reels/Shorts (1080x1920): preserve source aspect ratio (works for 16:9, 4:3,
+    # square or vertical phone clips) centered over dark blurred backdrop.
+    scale_fg = min(1080.0 / max(1, width), 1920.0 / max(1, height))
+    fg_w = max(2, int(round(width * scale_fg)) // 2 * 2)
+    fg_h = max(2, int(round(height * scale_fg)) // 2 * 2)
     vert_prefix = (
         f"[0:v]split[bg][fg];"
         f"[bg]scale=1080:1920:force_original_aspect_ratio=increase,"
         f"crop=1080:1920,boxblur=22:3,eq=brightness=-0.12[b];"
-        f"[fg]scale=1080:{fg_h}[f];"
+        f"[fg]scale={fg_w}:{fg_h}[f];"
         f"[b][f]overlay=(W-w)/2:(H-h)/2[base]"
     )
-    vert_bug_y = min(1920 - 160, (1920 + fg_h) // 2 + 36)
+    vert_bug_y = min(1920 - 160, (1920 + fg_h) // 2 + 36) if fg_h <= 1560 else 1920 - 160
 
     with tempfile.TemporaryDirectory(prefix="tt-export-", dir=work_root) as tmp_str:
         tmp = Path(tmp_str)
@@ -720,7 +723,7 @@ def build_highlights_video(
     width, height, duration, has_audio = _probe_video(source)
     all_clips = timeline_of(report, duration, show_score=show_score)
     by_idx = {c.rally_index: c for c in all_clips}
-    ranked = rank_best_rallies(report, top_n=top_n, only_won=only_won)
+    ranked = rank_best_rallies(report, top_n=top_n, only_won=only_won, duration=duration)
     chosen = [by_idx[item["rally"]] for item in ranked if item["rally"] in by_idx]
     if not chosen:
         raise ValueError("No hay jugadas válidas para exportar")
@@ -750,3 +753,12 @@ def highlights_filename(match_name: str, vertical: bool = False) -> str:
     stem = safe_filename(match_name).removesuffix(".mp4")
     suffix = "reel" if vertical else "mejores-jugadas"
     return f"{stem}-{suffix}.mp4"
+
+
+def is_vertical_mp4(path: Path) -> bool:
+    """Inspect MP4 stream header to tell whether a saved highlight reel is portrait (9:16)."""
+    try:
+        width, height, _, _ = _probe_video(path)
+        return height > width
+    except Exception:  # noqa: BLE001
+        return False

@@ -766,9 +766,12 @@ def create_app(
     ) -> dict:
         from tt_data.pipeline import broadcast
 
+        match = get_match_or_404(match_id)
         rep = report_of(match_id)
         try:
-            items = broadcast.rank_best_rallies(rep, top_n=top_n, only_won=only_won)
+            items = broadcast.rank_best_rallies(
+                rep, top_n=top_n, only_won=only_won, duration=match.duration_sec or 0.0
+            )
         except ValueError:
             items = []
         return dict(
@@ -785,7 +788,9 @@ def create_app(
         match = get_match_or_404(match_id)
         rep = report_of(match_id)
         try:
-            ranked = broadcast.rank_best_rallies(rep, top_n=req.top_n, only_won=req.only_won)
+            ranked = broadcast.rank_best_rallies(
+                rep, top_n=req.top_n, only_won=req.only_won, duration=match.duration_sec or 0.0
+            )
             if not ranked:
                 raise ValueError("No hay jugadas válidas para exportar")
         except ValueError as exc:
@@ -838,10 +843,11 @@ def create_app(
             job_id = export_jobs.get((match_id, "highlights"))
             job = exports.get(job_id) if job_id else None
         ready = dest.is_file()
-        filename = None
-        if ready:
-            vertical = bool(job and job.result and job.result.get("vertical"))
-            filename = broadcast.highlights_filename(match.name, vertical=vertical)
+        filename = (
+            broadcast.highlights_filename(match.name, vertical=broadcast.is_vertical_mp4(dest))
+            if ready
+            else None
+        )
         return dict(
             job=job.model_dump() if job else None,
             ready=ready,
@@ -857,14 +863,12 @@ def create_app(
         dest = store.match_dir(match_id) / "highlights.mp4"
         if not dest.is_file():
             raise HTTPException(404, "Todavía no se ha generado el reel de mejores jugadas")
-        with export_lock:
-            job_id = export_jobs.get((match_id, "highlights"))
-            job = exports.get(job_id) if job_id else None
-        vertical = bool(job and job.result and job.result.get("vertical"))
         return FileResponse(
             dest,
             media_type="video/mp4",
-            filename=broadcast.highlights_filename(match.name, vertical=vertical),
+            filename=broadcast.highlights_filename(
+                match.name, vertical=broadcast.is_vertical_mp4(dest)
+            ),
         )
 
     @app.get("/api/matches/{match_id}/frame")
