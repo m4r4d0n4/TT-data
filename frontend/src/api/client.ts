@@ -387,6 +387,30 @@ export const api = {
   matchVideoUrl: (id: string) => `/api/matches/${id}/video`,
   downloadReel: (id: string, title: string, clips: { start_sec: number; end_sec: number }[]) =>
     downloadBlob(`/api/matches/${id}/reel`, { title, clips }, "jugadas.mp4"),
+  fetchReportPdf: async (
+    id: string,
+    body: { player_name: string; rival_name: string; anonymize: boolean; lang: "es" | "en" },
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch(`/api/matches/${id}/report/pdf`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const data = await res.json();
+        detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+      } catch {
+        // non-json error body
+      }
+      throw new ApiError(res.status, detail);
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get("content-disposition") ?? "";
+    const match = disp.match(/filename="?([^";]+)"?/i);
+    return { blob, filename: match?.[1] || "informe-partido.pdf" };
+  },
   startExportMatch: (
     id: string,
     body: {
