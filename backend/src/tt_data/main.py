@@ -680,6 +680,35 @@ def create_app(
             background=BackgroundTask(shutil.rmtree, tmp_dir, True),
         )
 
+    def _load_trail_overlays(
+        match_id: str, rep: dict, video: Path, match: MatchSegment
+    ) -> dict | None:
+        from tt_data.pipeline import broadcast, overlay, story
+
+        data = stored_analysis(match_id)
+        if not data:
+            return None
+        told = None
+        given = scenes_input(match_id)
+        if given:
+            folder, config = given
+            told = story.read(folder.parent, config["story"])
+        raw_trail = data.get("trail")
+        if told is None and not raw_trail and not rep.get("shots"):
+            return None
+        if match.width and match.height:
+            width, height = match.width, match.height
+        else:
+            width, height, _, _ = broadcast._probe_video(video)
+        return overlay.build_rally_overlays(
+            rep,
+            told=told,
+            sides=data.get("sides"),
+            raw_trail=raw_trail,
+            width=width,
+            height=height,
+        )
+
     @app.post("/api/matches/{match_id}/export", response_model=JobStatus)
     def start_export_match(match_id: str, req: ExportMatchRequest) -> JobStatus:
         """Build a condensed match MP4 (rallies only) with an optional live TV scorebug."""
@@ -704,6 +733,13 @@ def create_app(
                 if stopping.is_set() or not store.get_match(match_id):
                     raise RuntimeError("Exportación cancelada")
 
+            overlays = None
+            if req.show_trail:
+                try:
+                    overlays = _load_trail_overlays(match_id, rep, video, match)
+                except Exception:  # noqa: BLE001
+                    logger.warning("Could not load trail overlays for %s", match_id, exc_info=True)
+
             meta = broadcast.build_match_video(
                 video,
                 rep,
@@ -711,6 +747,8 @@ def create_app(
                 player_name=player_name,
                 rival_name=rival_name,
                 show_score=req.show_score,
+                show_trail=req.show_trail,
+                overlays=overlays,
                 progress=progress,
                 check_cancelled=check_cancelled,
                 tmp_root=tmp_root,
@@ -807,6 +845,13 @@ def create_app(
                 if stopping.is_set() or not store.get_match(match_id):
                     raise RuntimeError("Exportación cancelada")
 
+            overlays = None
+            if req.show_trail:
+                try:
+                    overlays = _load_trail_overlays(match_id, rep, video, match)
+                except Exception:  # noqa: BLE001
+                    logger.warning("Could not load trail overlays for %s", match_id, exc_info=True)
+
             meta = broadcast.build_highlights_video(
                 video,
                 rep,
@@ -817,6 +862,8 @@ def create_app(
                 rival_name=rival_name,
                 show_score=req.show_score,
                 vertical=req.vertical,
+                show_trail=req.show_trail,
+                overlays=overlays,
                 progress=progress,
                 check_cancelled=check_cancelled,
                 tmp_root=tmp_root,

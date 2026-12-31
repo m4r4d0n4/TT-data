@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import math
 import subprocess
 import tempfile
 import time
@@ -11,8 +13,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import av
+import cv2
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from tt_data.pipeline import overlay
 from tt_data.pipeline.ingest import ffmpeg_exe
 from tt_data.pipeline.reel import MIN_CLIP_SEC, safe_filename
 
@@ -471,6 +476,226 @@ def _run_ffmpeg(cmd: list[str], timeout_sec: float) -> None:
         raise RuntimeError("No se pudo generar el vídeo")
 
 
+def _render_clip_with_overlay(
+    exe: str,
+    source: Path,
+    clip: ExportClip,
+    part: Path,
+    *,
+    width: int,
+    height: int,
+    has_audio: bool,
+    vertical: bool,
+    fg_w: int,
+    fg_h: int,
+    vert_bug_y: int,
+    margin: int,
+    ov: overlay.RallyOverlay | None,
+    bug_rgba_for: Callable[[ScoreState], np.ndarray],
+    pill_rgba_for: Callable[[int | None, str | None, bool], np.ndarray],
+    deadline: float,
+    check_cancelled: Callable[[], None] | None,
+) -> None:
+    """Decode one clip via PyAV, draw Hawk-Eye trail + telemetry + scorebug, and encode via pipe."""
+    out_w = 1080 if vertical else max(2, width // 2 * 2)
+    out_h = 1920 if vertical else max(2, height // 2 * 2)
+
+    with av.open(str(source)) as container:
+        if not container.streams.video:
+            raise RuntimeError("No se pudo generar el vídeo")
+        vstream = container.streams.video[0]
+        rate = vstream.average_rate or vstream.guessed_rate
+        out_fps = float(rate) if rate else 30.0
+        if not (5.0 <= out_fps <= 240.0):
+            out_fps = 30.0
+
+        seek_sec = max(0.0, clip.start - 1.5)
+        if seek_sec > 0.0:
+            with contextlib.suppress(av.FFmpegError, OSError):
+                container.seek(int(seek_sec * av.time_base))
+
+        cmd = [
+            exe,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "rawvideo",
+            "-vcodec",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "-s",
+            f"{out_w}x{out_h}",
+            "-r",
+            f"{out_fps:.6f}",
+            "-i",
+            "pipe:0",
+        ]
+        container_start = (
+            float(container.start_time / av.time_base)
+            if container.start_time and container.start_time > 0
+            else 0.0
+        )
+        audio_ss = max(0.0, clip.start - container_start)
+        if has_audio:
+            cmd += [
+                "-ss",
+                f"{audio_ss:.3f}",
+                "-t",
+                f"{clip.end - clip.start:.3f}",
+                "-i",
+                str(source),
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-c:a",
+                "aac",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
+                "-b:a",
+                "128k",
+                "-shortest",
+            ]
+        else:
+            cmd += ["-map", "0:v:0", "-an"]
+        cmd += [
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+            "-video_track_timescale",
+            "90000",
+            "-movflags",
+            "+faststart",
+            str(part),
+        ]
+
+        has_bug = clip.pre is not None and clip.post is not None
+        pre_bug = bug_rgba_for(clip.pre) if has_bug and clip.pre is not None else None
+        post_bug = bug_rgba_for(clip.post) if has_bug and clip.post is not None else None
+        max_frames = int(math.ceil((clip.end - clip.start) * out_fps)) + 12
+        half_step = 0.5 / out_fps
+        frames_written = 0
+        pipe_broken = False
+
+        with tempfile.TemporaryFile(mode="w+b") as stderr_file:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=stderr_file,
+            )
+            try:
+                assert proc.stdin is not None
+                for frame in container.decode(video=0):
+                    if frames_written % 15 == 0:
+                        if check_cancelled:
+                            check_cancelled()
+                        if time.monotonic() > deadline:
+                            raise RuntimeError("No se pudo generar el vídeo")
+
+                    if frame.pts is not None and vstream.time_base is not None:
+                        t_abs = float(frame.pts * vstream.time_base)
+                    elif frame.time is not None:
+                        t_abs = float(frame.time)
+                    else:
+                        t_abs = clip.start + frames_written / out_fps
+
+                    if t_abs < clip.start - half_step:
+                        continue
+                    if t_abs > clip.end + half_step or frames_written >= max_frames:
+                        break
+
+                    bgr = frame.to_ndarray(format="bgr24")
+                    if ov is not None:
+                        overlay.draw_ball_trail(bgr, ov, t_abs)
+
+                    if vertical:
+                        out_bgr = overlay.make_vertical_canvas(bgr, fg_w, fg_h)
+                    else:
+                        if bgr.shape[1] != out_w or bgr.shape[0] != out_h:
+                            out_bgr = cv2.resize(
+                                bgr, (out_w, out_h), interpolation=cv2.INTER_AREA
+                            )
+                        else:
+                            out_bgr = bgr
+
+                    # Live shot telemetry pill (speed + spin)
+                    if ov is not None:
+                        shot = overlay.active_shot_at(ov, t_abs)
+                        if shot is not None:
+                            pill = pill_rgba_for(
+                                shot.get("speed"),
+                                shot.get("spin"),
+                                bool(shot.get("mine")),
+                            )
+                            ph, pw = pill.shape[:2]
+                            if vertical:
+                                px = (1080 - pw) // 2
+                                py = (
+                                    max(36, (1920 - fg_h) // 2 - ph - 32)
+                                    if fg_h <= 1560
+                                    else 48
+                                )
+                            else:
+                                px = out_w - pw - margin
+                                py = margin
+                            overlay.alpha_paste_bgr(out_bgr, pill, px, py)
+
+                    # Live TV broadcast scorebug
+                    if has_bug and pre_bug is not None and post_bug is not None:
+                        t_rel = t_abs - clip.start
+                        bug = pre_bug if t_rel < clip.change_at else post_bug
+                        bh, bw = bug.shape[:2]
+                        if vertical:
+                            bx, by = (1080 - bw) // 2, vert_bug_y
+                        else:
+                            bx, by = margin, out_h - bh - margin
+                        overlay.alpha_paste_bgr(out_bgr, bug, bx, by)
+
+                    try:
+                        proc.stdin.write(out_bgr.tobytes())
+                    except BrokenPipeError:
+                        pipe_broken = True
+                        break
+                    frames_written += 1
+
+                with contextlib.suppress(OSError):
+                    proc.stdin.close()
+
+                remaining = max(5.0, deadline - time.monotonic())
+                proc.wait(timeout=remaining)
+                if pipe_broken or frames_written == 0 or proc.returncode != 0:
+                    stderr_file.seek(0)
+                    raw_err = stderr_file.read().decode("utf-8", errors="replace").strip()
+                    err_lines = raw_err.splitlines()
+                    tail = err_lines[-1] if err_lines else f"exit code {proc.returncode}"
+                    logger.warning(
+                        "ffmpeg overlay pipe failed (frames=%s, rc=%s): %s",
+                        frames_written,
+                        proc.returncode,
+                        tail,
+                    )
+                    raise RuntimeError("No se pudo generar el vídeo")
+            finally:
+                if proc.stdin and not proc.stdin.closed:
+                    with contextlib.suppress(OSError):
+                        proc.stdin.close()
+                if proc.poll() is None:
+                    proc.kill()
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        proc.wait(timeout=5.0)
+
+
 def _render_clips(
     source: Path,
     clips: list[ExportClip],
@@ -482,18 +707,21 @@ def _render_clips(
     player_name: str = "Tú",
     rival_name: str = "Rival",
     vertical: bool = False,
+    show_trail: bool = False,
+    overlays: dict[int, overlay.RallyOverlay] | None = None,
     progress: Callable[[float, str], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
     timeout_sec: float = 600.0,
     tmp_root: Path | None = None,
 ) -> dict:
-    """Encode, composite optional scorebug & vertical 9:16 canvas, and concat clips into MP4."""
+    """Encode, composite optional scorebug, ball trail & vertical 9:16 canvas, and concat MP4."""
     exe = ffmpeg_exe()
     dest.parent.mkdir(parents=True, exist_ok=True)
     work_root = tmp_root or dest.parent
     work_root.mkdir(parents=True, exist_ok=True)
     total_sec = sum(c.end - c.start for c in clips)
-    deadline = time.monotonic() + max(timeout_sec, 90.0 + total_sec * 1.5)
+    use_trail = bool(show_trail and overlays)
+    deadline = time.monotonic() + max(timeout_sec, 90.0 + total_sec * (2.5 if use_trail else 1.5))
     bug_video_h = 1080 if vertical else height
     margin = max(14, int(round(36 * min(2.0, max(0.55, bug_video_h / 1080.0)))))
 
@@ -514,6 +742,8 @@ def _render_clips(
     with tempfile.TemporaryDirectory(prefix="tt-export-", dir=work_root) as tmp_str:
         tmp = Path(tmp_str)
         png_cache: dict[ScoreState, Path] = {}
+        bug_rgba_cache: dict[ScoreState, np.ndarray] = {}
+        pill_rgba_cache: dict[tuple[int | None, str | None, bool], np.ndarray] = {}
 
         def png_for(state: ScoreState) -> Path:
             hit = png_cache.get(state)
@@ -525,6 +755,26 @@ def _render_clips(
             )
             png_cache[state] = out
             return out
+
+        def bug_rgba_for(state: ScoreState) -> np.ndarray:
+            hit = bug_rgba_cache.get(state)
+            if hit is not None:
+                return hit
+            arr = np.asarray(
+                render_scorebug(state, player_name, rival_name, video_height=bug_video_h),
+                dtype=np.uint8,
+            )
+            bug_rgba_cache[state] = arr
+            return arr
+
+        def pill_rgba_for(speed: int | None, spin: str | None, mine: bool) -> np.ndarray:
+            key = (speed, spin, mine)
+            hit = pill_rgba_cache.get(key)
+            if hit is not None:
+                return hit
+            arr = overlay.render_telemetry_pill(speed, spin, mine, video_height=bug_video_h)
+            pill_rgba_cache[key] = arr
+            return arr
 
         part_paths: list[Path] = []
         total_clips = len(clips)
@@ -540,6 +790,30 @@ def _render_clips(
                     f"Montando jugada {idx + 1} de {total_clips}",
                 )
             part = tmp / f"seg_{idx:03d}.mp4"
+            if use_trail:
+                assert overlays is not None
+                _render_clip_with_overlay(
+                    exe,
+                    source,
+                    clip,
+                    part,
+                    width=width,
+                    height=height,
+                    has_audio=has_audio,
+                    vertical=vertical,
+                    fg_w=fg_w,
+                    fg_h=fg_h,
+                    vert_bug_y=vert_bug_y,
+                    margin=margin,
+                    ov=overlays.get(clip.rally_index),
+                    bug_rgba_for=bug_rgba_for,
+                    pill_rgba_for=pill_rgba_for,
+                    deadline=deadline,
+                    check_cancelled=check_cancelled,
+                )
+                part_paths.append(part)
+                continue
+
             cmd = [
                 exe,
                 "-hide_banner",
@@ -666,6 +940,7 @@ def _render_clips(
         duration_sec=round(total_sec, 1),
         scored=any(c.pre is not None for c in clips),
         vertical=vertical,
+        trail=use_trail,
         size_bytes=dest.stat().st_size,
     )
 
@@ -678,6 +953,8 @@ def build_match_video(
     player_name: str = "Tú",
     rival_name: str = "Rival",
     show_score: bool = True,
+    show_trail: bool = False,
+    overlays: dict[int, overlay.RallyOverlay] | None = None,
     progress: Callable[[float, str], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
     timeout_sec: float = 600.0,
@@ -696,6 +973,8 @@ def build_match_video(
         player_name=player_name,
         rival_name=rival_name,
         vertical=False,
+        show_trail=show_trail,
+        overlays=overlays,
         progress=progress,
         check_cancelled=check_cancelled,
         timeout_sec=timeout_sec,
@@ -714,6 +993,8 @@ def build_highlights_video(
     rival_name: str = "Rival",
     show_score: bool = True,
     vertical: bool = False,
+    show_trail: bool = False,
+    overlays: dict[int, overlay.RallyOverlay] | None = None,
     progress: Callable[[float, str], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
     timeout_sec: float = 300.0,
@@ -737,6 +1018,8 @@ def build_highlights_video(
         player_name=player_name,
         rival_name=rival_name,
         vertical=vertical,
+        show_trail=show_trail,
+        overlays=overlays,
         progress=progress,
         check_cancelled=check_cancelled,
         timeout_sec=timeout_sec,
