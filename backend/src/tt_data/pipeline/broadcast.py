@@ -1415,7 +1415,7 @@ def build_3d_rally_video(
                 str(muxed),
             ]
             timeout = remaining()
-            with contextlib.suppress(RuntimeError):
+            with contextlib.suppress(RuntimeError, subprocess.TimeoutExpired):
                 _run_ffmpeg(cmd, timeout)
                 result = muxed
         remaining()
