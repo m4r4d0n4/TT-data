@@ -304,6 +304,10 @@ def test_match_summary_counts_points_serve_return_and_misses():
         fh_total=2,
         bh_miss=1,
         bh_total=1,
+        back_lift_n=0,
+        back_classified_n=0,
+        back_miss_n=0,
+        back_faced_n=0,
         avg_hits=3.5,
         games=[[11, 8], [9, 11], [11, 6]],
     )
@@ -322,6 +326,32 @@ def test_match_summary_handles_empty_report():
         fh_total=0,
         bh_miss=0,
         bh_total=0,
+        back_lift_n=0,
+        back_classified_n=0,
+        back_miss_n=0,
+        back_faced_n=0,
         avg_hits=None,
         games=[],
     )
+
+
+def test_match_summary_extracts_spin_response_evolution_counts():
+    rep = dict(
+        rallies=[],
+        shots=None,
+        games=[],
+        confirmed=False,
+        spin_response=dict(
+            vs_back=dict(
+                n=25,
+                top=dict(n=6),
+                back=dict(n=14),
+                miss=dict(n=5),
+            )
+        ),
+    )
+    summary = report.match_summary(rep)
+    assert summary["back_lift_n"] == 6
+    assert summary["back_classified_n"] == 20
+    assert summary["back_miss_n"] == 5
+    assert summary["back_faced_n"] == 25

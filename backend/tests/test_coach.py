@@ -290,3 +290,8 @@ def test_coach_spin_response_patterns_metric_and_pinning():
         spec_en = coach.drill_spec(pid, lang="en")
         assert spec_es["title"] != spec_en["title"]
         assert spec_es["diagram"]["spin"] in ("back", "top")
+        # None or partial spin_response degrades cleanly without raising.
+        assert coach.extract_pattern_metric(dict(rallies=[], spin_response=None), pid) == (0, 0, [])
+        assert coach.extract_pattern_metric(
+            dict(rallies=[], spin_response=dict(vs_back=dict(n=0))), pid
+        ) == (0, 0, [])

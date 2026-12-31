@@ -232,7 +232,7 @@ export function SpinResponse({ report, play }: { report: MatchReport; play: Play
                   disabled={pinBusy === pattern || Boolean(pinned[pattern])}
                   onClick={() => trainPattern(pattern)}
                 >
-                  {pinned[pattern] ? "En tu plan ✓" : "+ Entrenar esto"}
+                  {pinned[pattern] ? "✓ En tu plan" : "+ Entrenar esto"}
                 </button>
               )}
             </div>
