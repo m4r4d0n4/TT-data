@@ -340,17 +340,15 @@ function stage(box: HTMLElement, players: () => boolean, clock: () => { time: nu
     const hit = shots.filter(s => s.time <= time).length - 1;
     const stroke = shots[hit];
     const first = stroke ? Math.round((stroke.time - scene.start) * scene.fps) : 0;
-    let activeArc = -1;
-    arcs.forEach((a, idx) => {
-      if (position > a.start) activeArc = idx;
-    });
-    arcs.forEach(({ tube, start, count }, idx) => {
-      const keep = position > start && idx >= activeArc - 2;
+    const prevHit = hit >= 1 ? Math.round((shots[hit - 1].time - scene.start) * scene.fps) : 0;
+    const ghostFrom = hit >= 2 ? Math.round((shots[hit - 2].time - scene.start) * scene.fps) : 0;
+    for (const { tube, start, count } of arcs) {
+      const keep = position > start && start >= ghostFrom;
       tube.visible = keep;
-      if (!keep) return;
+      if (!keep) continue;
       tube.geometry.setDrawRange(0, Math.floor(Math.min(count, Math.max(0, position - start)) * 4) * 36);
-      tube.material.opacity = start < first ? (idx === activeArc - 1 ? .20 : .10) : .95;
-    });
+      tube.material.opacity = start < first ? (start >= prevHit ? .20 : .10) : .95;
+    }
     wave.visible = false;
     const pastMarks = marks.filter(m => time >= m.time);
     const keepMarks = new Set(pastMarks.slice(-4));
@@ -461,6 +459,7 @@ export function Scene3D({ id, rally, video, next, flow = false, onEnd, spins, bo
   const [installed, setInstalled] = useState(false);
   const [players, setPlayers] = useState(false);
   const available = installed && !!(scene?.players.near || scene?.players.far);
+  const canShowPlayers = installed && (Boolean(ready) || !!(scene?.players.near || scene?.players.far));
   const visible = useRef(false);
   visible.current = players && available;
   const [error, setError] = useState("");
@@ -476,6 +475,7 @@ export function Scene3D({ id, rally, video, next, flow = false, onEnd, spins, bo
   useClip(video, !flow && scene && placed === scene ? { from: scene.start, to: scene.end - .05, rate: slow ? .35 : 1, onEnd } : undefined);
   const shots = useMemo(() => scene ? describe(scene) : [], [scene]);
 
+  const wantPlayers = Boolean(ready && players);
   useEffect(() => {
     let current = true;
     const kept = loaded.current;
@@ -488,7 +488,7 @@ export function Scene3D({ id, rally, video, next, flow = false, onEnd, spins, bo
     setError("");
     const cached = kept.has(rally);
     load(rally).then(async found => {
-      if (current && cached && ready && found.quality !== "gap" && !found.players.near && !found.players.far) {
+      if (current && cached && wantPlayers && found.quality !== "gap" && !found.players.near && !found.players.far) {
         kept.delete(rally);
         found = await load(rally).catch(() => found);
       }
@@ -505,7 +505,7 @@ export function Scene3D({ id, rally, video, next, flow = false, onEnd, spins, bo
     }).catch(e => { if (current) setError(String(e)); });
     for (const n of kept.keys()) if (n !== rally && n !== next) kept.delete(n);
     return () => { current = false; };
-  }, [id, rally, next, flow, video, ready]);
+  }, [id, rally, next, flow, video, wantPlayers]);
   useEffect(() => {
     if (!holder.current) return;
     try {
@@ -561,7 +561,7 @@ export function Scene3D({ id, rally, video, next, flow = false, onEnd, spins, bo
         setPlayers(false);
         if (view === "Tus ojos" || view === "Rival") setView("3/4 limpio");
       }}>Solo bola</button>
-      <button disabled={!available} aria-pressed={visible.current} onClick={() => setPlayers(true)}>Con jugadores</button>
+      <button disabled={!canShowPlayers} aria-pressed={visible.current} onClick={() => setPlayers(true)}>Con jugadores</button>
     </div>
     <div className="views">{views.filter(name => visible.current || (name !== "Tus ojos" && name !== "Rival")).map(name => <button key={name} aria-pressed={chosen.current === name}
       onClick={() => { hallway.current?.reset(); setView(name); }}>{name}</button>)}</div>

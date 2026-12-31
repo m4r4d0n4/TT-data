@@ -285,25 +285,28 @@ def load_scene(scenes_dir: Path, rally_index: int) -> dict | None:
     """Load one rally's 3D scene JSON (or ball-only fallback from ``plan.json``)."""
     from tt_data.pipeline import scenes as scenes_mod
 
+    def _valid(candidate: dict | None) -> bool:
+        return bool(
+            isinstance(candidate, dict)
+            and candidate.get("camera")
+            and candidate.get("ball")
+            and candidate.get("start") is not None
+            and candidate.get("end") is not None
+        )
+
     path = scenes_dir / f"{rally_index}.json"
     sc: dict | None = None
     if path.is_file():
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
+            if _valid(raw):
                 sc = raw
         except (OSError, ValueError, TypeError):
             sc = None
     if sc is None:
-        sc = scenes_mod.ball_scene(scenes_dir, rally_index)
-    if (
-        not isinstance(sc, dict)
-        or not sc.get("camera")
-        or not sc.get("ball")
-        or sc.get("start") is None
-        or sc.get("end") is None
-    ):
-        return None
+        fallback = scenes_mod.ball_scene(scenes_dir, rally_index)
+        if _valid(fallback):
+            sc = fallback
     return sc
 
 
@@ -1081,8 +1084,9 @@ def orbit_camera_pose(
     sweep = math.sin(math.pi * orbit_frac) ** 2
     follow = camera_mode == "follow"
     focus = CENTER.copy()
-    if follow and scene:
-        fp = (t_scene - scene["start"]) * scene["fps"]
+    if follow and scene and scene.get("ball") and scene.get("start") is not None:
+        fps = float(scene.get("fps") or 30.0)
+        fp = (t_scene - float(scene["start"])) * fps
         nearby = [_ball_at(scene["ball"], fp + i) for i in (-1, -0.5, 0, 0.5, 1)]
         visible = [p for p in nearby if p is not None]
         if visible:
