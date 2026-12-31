@@ -1,8 +1,8 @@
 """Professional 2-page A4 PDF match report generator (pure Pillow, zero extra deps).
 
 Designed for club & league players to share directly via WhatsApp / email with their coach
-or teammates: crisp broadcast header, KPI strip, prioritized focus areas, serve/receive/3rd-ball
-tactics, full-court shot & miss maps, and weekly practice takeaways.
+or teammates: quiet light web-matched editorial header, open KPI strip, prioritized focus areas,
+serve/receive/3rd-ball tactics, perspective court & miss maps, and weekly practice takeaways.
 """
 
 from __future__ import annotations
@@ -22,25 +22,23 @@ PAGE_W = 1240
 PAGE_H = 1754
 MARGIN = 64
 
-# Brand & semantic palette (RGB) matching TT-data's web UI.
-BG = (248, 250, 252)
+# Quiet and light palette matching frontend/src/styles.css hex-for-hex.
+BG = (255, 255, 255)  # --bg: #fff
+PANEL = (243, 244, 245)  # --panel-2: #f3f4f5
+BORDER = (228, 231, 234)  # --border: #e4e7ea
+INK = (20, 24, 28)  # --text: #14181c
+MUTED = (98, 107, 117)  # --muted: #626b75
+ACCENT = (11, 110, 90)  # --accent: #0b6e5a
+TINT = (226, 243, 238)  # --tint: #e2f3ee
+ME = (15, 138, 114)  # --me: #0f8a72
+RIVAL = (217, 112, 43)  # --rival: #d9702b
+MISS_RED = (192, 57, 43)  # .cross / .bad: #c0392b
+FLOOR = (244, 245, 246)  # .balls .floor: #f4f5f6
+SURFACE = (220, 235, 231)  # .balls .surface: #dcebe7
 WHITE = (255, 255, 255)
-HEADER_BG = (15, 23, 42)
-HEADER_SUB = (30, 41, 59)
-INK = (15, 23, 42)
-MUTED = (100, 116, 139)
-BORDER = (226, 232, 240)
-EMERALD = (20, 128, 106)
-EMERALD_LT = (225, 245, 239)
-CORAL = (220, 90, 50)
-CORAL_LT = (253, 237, 232)
-AMBER = (217, 119, 6)
-AMBER_LT = (254, 243, 199)
-BLUE_COURT = (37, 79, 168)
-BLUE_COURT_DARK = (26, 56, 126)
 
 _HEAT_RAMP = (
-    ((241, 245, 249), (100, 116, 139)),
+    ((243, 244, 245), (98, 107, 117)),
     ((251, 227, 220), (20, 24, 28)),
     ((245, 189, 169), (20, 24, 28)),
     ((232, 141, 112), (20, 24, 28)),
@@ -415,19 +413,51 @@ def _strength_text(item: dict, lang: str) -> tuple[str, str]:
     return title, detail
 
 
-def _draw_card(
+def _draw_panel(
     draw: ImageDraw.ImageDraw,
     box: tuple[int, int, int, int],
     *,
-    fill: tuple[int, int, int] = WHITE,
-    outline: tuple[int, int, int] = BORDER,
-    radius: int = 16,
+    fill: tuple[int, int, int] = PANEL,
+    radius: int = 12,
     accent_left: tuple[int, int, int] | None = None,
 ) -> None:
-    draw.rounded_rectangle(box, radius=radius, fill=fill, outline=outline, width=2)
+    """Flat, borderless quiet panel matching TT-data's ``--panel-2`` / ``.focus-lead`` style."""
+    draw.rounded_rectangle(box, radius=radius, fill=fill)
     if accent_left is not None:
         x0, y0, _, y1 = box
-        draw.rounded_rectangle((x0 + 2, y0 + 10, x0 + 9, y1 - 10), radius=4, fill=accent_left)
+        draw.rounded_rectangle((x0, y0 + 2, x0 + 5, y1 - 2), radius=3, fill=accent_left)
+
+
+def _draw_chip(
+    draw: ImageDraw.ImageDraw,
+    x: int,
+    y: int,
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    *,
+    fill: tuple[int, int, int] = WHITE,
+    outline: tuple[int, int, int] = BORDER,
+    ink: tuple[int, int, int] = INK,
+) -> int:
+    tw = int(draw.textlength(text, font=font))
+    w = tw + 22
+    draw.rounded_rectangle((x, y, x + w, y + 34), radius=9, fill=fill, outline=outline, width=1)
+    draw.text((x + 11, y + 7), text, fill=ink, font=font)
+    return w
+
+
+def _draw_brand_bar(draw: ImageDraw.ImageDraw, right_label: str) -> int:
+    """Minimal white top bar identical to ``<header className='brand'>TT<span>data</span>``."""
+    f_tt = _font(26, bold=True)
+    f_lbl = _font(16, bold=True)
+    y = 44
+    draw.text((MARGIN, y), "TT", fill=INK, font=f_tt)
+    tt_w = draw.textlength("TT", font=f_tt)
+    draw.text((MARGIN + tt_w, y), "data", fill=ACCENT, font=f_tt)
+    rw = draw.textlength(right_label, font=f_lbl)
+    draw.text((PAGE_W - MARGIN - rw, y + 6), right_label, fill=MUTED, font=f_lbl)
+    draw.line((MARGIN, y + 44, PAGE_W - MARGIN, y + 44), fill=BORDER, width=1)
+    return y + 68
 
 
 def _draw_duel_bar(
@@ -442,39 +472,51 @@ def _draw_duel_bar(
     f_sub: ImageFont.FreeTypeFont | ImageFont.ImageFont,
     lang: str,
 ) -> int:
+    """Quiet ``.duel`` bar identical to Report.tsx: numbers left/right around a green/orange bar."""
     total = won + lost
     draw.text((x, y), label, fill=INK, font=f_lbl)
-    right_txt = (
-        f"{won}/{total} ({_pct(won, total)})"
-        if total > 0
-        else ("sin datos" if lang == "es" else "no data")
-    )
-    tw = draw.textlength(right_txt, font=f_sub)
-    draw.text((x + w - tw, y + 2), right_txt, fill=MUTED, font=f_sub)
+    sub_txt = _pct(won, total) if total > 0 else ("sin datos" if lang == "es" else "no data")
+    sw = draw.textlength(sub_txt, font=f_sub)
+    draw.text((x + w - sw, y + 2), sub_txt, fill=MUTED, font=f_sub)
 
-    bar_y = y + 30
-    bar_h = 12
-    draw.rounded_rectangle((x, bar_y, x + w, bar_y + bar_h), radius=6, fill=(232, 238, 245))
+    row_y = y + 30
+    num_w = 42
+    bar_x = x + num_w + 8
+    bar_w = w - 2 * (num_w + 8)
+    bar_h = 14
+    bar_y = row_y + 4
+
+    w_str = str(won)
+    l_str = str(lost)
+    draw.text(
+        (x + num_w - draw.textlength(w_str, font=f_lbl), row_y),
+        w_str,
+        fill=ME if won else MUTED,
+        font=f_lbl,
+    )
+    draw.text((x + w - num_w, row_y), l_str, fill=RIVAL if lost else MUTED, font=f_lbl)
+
+    draw.rounded_rectangle((bar_x, bar_y, bar_x + bar_w, bar_y + bar_h), radius=4, fill=PANEL)
     if total > 0:
-        w_won = int(round(w * won / total))
-        if w_won > 0:
+        w_won = int(round(bar_w * won / total))
+        if won > 0 and lost > 0:
+            w_won = max(6, min(bar_w - 8, w_won))
+            draw.rounded_rectangle((bar_x, bar_y, bar_x + w_won, bar_y + bar_h), radius=4, fill=ME)
             draw.rounded_rectangle(
-                (x, bar_y, x + max(8, w_won), bar_y + bar_h), radius=6, fill=EMERALD
+                (bar_x + w_won + 3, bar_y, bar_x + bar_w, bar_y + bar_h), radius=4, fill=RIVAL
             )
-        if lost > 0:
-            x_lost = x + w_won + (2 if w_won > 0 else 0)
-            if x_lost < x + w - 4:
-                draw.rounded_rectangle((x_lost, bar_y, x + w, bar_y + bar_h), radius=6, fill=CORAL)
-    return y + 58
+        elif won > 0:
+            draw.rounded_rectangle((bar_x, bar_y, bar_x + bar_w, bar_y + bar_h), radius=4, fill=ME)
+        else:
+            draw.rounded_rectangle(
+                (bar_x, bar_y, bar_x + bar_w, bar_y + bar_h), radius=4, fill=RIVAL
+            )
+    return y + 66
 
 
 def _draw_footer(draw: ImageDraw.ImageDraw, page_num: int, total_pages: int, lang: str) -> None:
-    f_foot = _font(18)
-    left = (
-        "Generado localmente con TT-data · Análisis de tenis de mesa"
-        if lang == "es"
-        else "Generated locally with TT-data · Table tennis match analysis"
-    )
+    f_foot = _font(16)
+    left = "TT-data · Informe local de partido" if lang == "es" else "TT-data · Local match report"
     right = f"{page_num} / {total_pages}"
     draw.line((MARGIN, PAGE_H - 64, PAGE_W - MARGIN, PAGE_H - 64), fill=BORDER, width=1)
     draw.text((MARGIN, PAGE_H - 46), left, fill=MUTED, font=f_foot)
@@ -495,184 +537,157 @@ def _render_page_1(
     img = Image.new("RGB", (PAGE_W, PAGE_H), BG)
     draw = ImageDraw.Draw(img)
 
-    # 1. Broadcast header band
-    hdr_h = 235
-    draw.rectangle((0, 0, PAGE_W, hdr_h), fill=HEADER_BG)
-    draw.rectangle((0, hdr_h - 6, PAGE_W, hdr_h), fill=EMERALD)
+    y = _draw_brand_bar(draw, "INFORME DE PARTIDO" if es else "MATCH REPORT")
 
-    f_brand = _font(22, bold=True)
     f_title = _font(36, bold=True)
     f_sub = _font(20)
-    f_score_big = _font(48, bold=True)
-    f_name = _font(24, bold=True)
-    f_pill = _font(19, bold=True)
+    f_score_big = _font(54, bold=True)
+    f_pill = _font(18, bold=True)
+    f_h4 = _font(17, bold=True)
+    f_h3 = _font(22, bold=True)
+    f_body = _font(19)
+    f_tip = _font(17)
+    f_badge = _font(15, bold=True)
 
-    tag = "TT-data · INFORME DE PARTIDO" if es else "TT-data · MATCH REPORT"
-    draw.text((MARGIN, 34), tag, fill=(97, 223, 189), font=f_brand)
-
-    title_lines = _wrap(draw, title, f_title, 670, max_lines=2)
-    ty = 74
-    for line in title_lines:
-        draw.text((MARGIN, ty), line, fill=WHITE, font=f_title)
-        ty += 44
-
-    # Scoreboard card on right side of header
     stats = report_mod.match_summary(rep)
     games = rep.get("games") or stats.get("games") or []
     sets_me = sum(1 for a, b in games if a > b)
     sets_rv = sum(1 for a, b in games if b > a)
 
-    sb_x0, sb_y0, sb_x1, sb_y1 = PAGE_W - MARGIN - 420, 32, PAGE_W - MARGIN, hdr_h - 28
-    draw.rounded_rectangle((sb_x0, sb_y0, sb_x1, sb_y1), radius=14, fill=HEADER_SUB)
-    # Player names & set score
-    p_short = player_name[:14] + ("…" if len(player_name) > 14 else "")
-    r_short = rival_name[:14] + ("…" if len(rival_name) > 14 else "")
-    draw.rounded_rectangle((sb_x0 + 18, sb_y0 + 22, sb_x0 + 24, sb_y0 + 52), radius=3, fill=EMERALD)
-    draw.text((sb_x0 + 34, sb_y0 + 22), p_short, fill=WHITE, font=f_name)
-    draw.rounded_rectangle((sb_x0 + 18, sb_y0 + 66, sb_x0 + 24, sb_y0 + 96), radius=3, fill=CORAL)
-    draw.text((sb_x0 + 34, sb_y0 + 66), r_short, fill=(226, 232, 240), font=f_name)
+    pill_widths = [int(draw.textlength(f"{a}–{b}", font=f_pill)) + 18 for a, b in games[:7]]
+    total_pw = sum(pill_widths) + 8 * max(0, len(pill_widths) - 1) if pill_widths else 0
+    title_max_w = max(360, min(700, PAGE_W - 2 * MARGIN - total_pw - 24))
+    title_lines = _wrap(draw, title, f_title, title_max_w, max_lines=2)
+    ty = y
+    for line in title_lines:
+        draw.text((MARGIN, ty), line, fill=INK, font=f_title)
+        ty += 44
 
-    if games:
-        score_str = f"{sets_me} – {sets_rv}"
-    else:
-        score_str = f"{stats['points_won']} – {stats['points_total'] - stats['points_won']}"
+    p_short = player_name[:18] + ("…" if len(player_name) > 18 else "")
+    r_short = rival_name[:18] + ("…" if len(rival_name) > 18 else "")
+    my_y = ty + 8
+    f_pname = _font(20, bold=True)
+    draw.ellipse((MARGIN, my_y + 6, MARGIN + 12, my_y + 18), fill=ME)
+    draw.text((MARGIN + 20, my_y), p_short, fill=INK, font=f_pname)
+    vs_x = MARGIN + 24 + int(draw.textlength(p_short, font=f_pname)) + 10
+    draw.text((vs_x, my_y), "vs", fill=MUTED, font=f_sub)
+    rv_x = vs_x + int(draw.textlength("vs", font=f_sub)) + 14
+    draw.ellipse((rv_x, my_y + 6, rv_x + 12, my_y + 18), fill=RIVAL)
+    draw.text((rv_x + 20, my_y), r_short, fill=INK, font=f_pname)
+
+    score_str = (
+        f"{sets_me} – {sets_rv}"
+        if games
+        else f"{stats['points_won']} – {stats['points_total'] - stats['points_won']}"
+    )
     sw = draw.textlength(score_str, font=f_score_big)
-    draw.text((sb_x1 - 24 - sw, sb_y0 + 26), score_str, fill=WHITE, font=f_score_big)
+    draw.text((PAGE_W - MARGIN - sw, y - 4), score_str, fill=INK, font=f_score_big)
 
     if games:
-        px = sb_x0 + 18
-        py = sb_y1 - 44
-        for a, b in games[:7]:
-            pill_txt = f"{a}-{b}"
-            pw = int(draw.textlength(pill_txt, font=f_pill)) + 18
-            pill_fill = (20, 128, 106) if a > b else (71, 85, 105)
-            draw.rounded_rectangle((px, py, px + pw, py + 28), radius=8, fill=pill_fill)
-            draw.text((px + 9, py + 3), pill_txt, fill=WHITE, font=f_pill)
+        px = PAGE_W - MARGIN - total_pw
+        py = y + 66
+        for (a, b), pw in zip(games[:7], pill_widths, strict=True):
+            won_set = a > b
+            draw.rounded_rectangle(
+                (px, py, px + pw, py + 30),
+                radius=8,
+                fill=TINT if won_set else PANEL,
+            )
+            draw.text((px + 9, py + 4), f"{a}–{b}", fill=ACCENT if won_set else MUTED, font=f_pill)
             px += pw + 8
-    else:
-        sub_txt = (
-            f"{stats['points_total']} puntos registrados"
-            if es
-            else f"{stats['points_total']} points recorded"
-        )
-        draw.text((sb_x0 + 20, sb_y1 - 38), sub_txt, fill=(148, 163, 184), font=f_sub)
 
-    # 2. Four KPI cards
-    y = hdr_h + 28
-    kpi_w = (PAGE_W - 2 * MARGIN - 3 * 18) // 4
-    kpi_h = 122
+    y = max(my_y + 42, y + 114)
+    draw.line((MARGIN, y, PAGE_W - MARGIN, y), fill=BORDER, width=1)
+    y += 28
+
+    kpi_w = (PAGE_W - 2 * MARGIN) // 4
     avg_hits = stats.get("avg_hits")
     kpis = [
         (
             "Puntos ganados" if es else "Points won",
             _pct(stats["points_won"], stats["points_total"]),
-            f"{stats['points_won']} / {stats['points_total']}",
-            EMERALD,
+            f"{stats['points_won']} de {stats['points_total']}"
+            if es
+            else f"{stats['points_won']} of {stats['points_total']}",
+            ACCENT,
         ),
         (
             "Con tu saque" if es else "On your serve",
             _pct(stats["serve_won"], stats["serve_total"]),
-            f"{stats['serve_won']} / {stats['serve_total']}",
-            EMERALD,
+            f"{stats['serve_won']} de {stats['serve_total']}"
+            if es
+            else f"{stats['serve_won']} of {stats['serve_total']}",
+            INK,
         ),
         (
             "Al resto" if es else "On receive",
             _pct(stats["return_won"], stats["return_total"]),
-            f"{stats['return_won']} / {stats['return_total']}",
-            CORAL
-            if stats["return_total"] and stats["return_won"] / stats["return_total"] < 0.45
-            else EMERALD,
+            f"{stats['return_won']} de {stats['return_total']}"
+            if es
+            else f"{stats['return_won']} of {stats['return_total']}",
+            INK,
         ),
         (
-            "Golpes / punto" if es else "Shots / rally",
+            "Golpes por punto" if es else "Shots per rally",
             f"{avg_hits:.1f}" if avg_hits is not None else "—",
             f"{len([r for r in rep.get('rallies') or [] if r.get('winner') != 'none'])} "
             + ("jugadas" if es else "rallies"),
             INK,
         ),
     ]
-    f_klbl = _font(18, bold=True)
-    f_kval = _font(36, bold=True)
-    f_ksub = _font(18)
+    f_kval = _font(42, bold=True)
+    f_ksub = _font(17)
     for i, (kl, kv, ks, col) in enumerate(kpis):
-        kx = MARGIN + i * (kpi_w + 18)
-        _draw_card(draw, (kx, y, kx + kpi_w, y + kpi_h), radius=14)
-        draw.text((kx + 18, y + 16), kl, fill=MUTED, font=f_klbl)
-        draw.text((kx + 18, y + 46), kv, fill=col, font=f_kval)
-        draw.text((kx + 18, y + 92), ks, fill=MUTED, font=f_ksub)
+        kx = MARGIN + i * kpi_w
+        if i > 0:
+            draw.line((kx - 16, y + 6, kx - 16, y + 102), fill=BORDER, width=1)
+        draw.text((kx, y), kl, fill=MUTED, font=f_h4)
+        draw.text((kx, y + 26), kv, fill=col, font=f_kval)
+        draw.text((kx, y + 80), ks, fill=MUTED, font=f_ksub)
 
-    y += kpi_h + 32
+    y += 128
 
-    # 3. «Qué mejorar primero» (Focus priorities + Strength)
-    f_sec = _font(26, bold=True)
-    f_h3 = _font(22, bold=True)
-    f_body = _font(19)
-    f_tip = _font(18)
-    f_badge = _font(15, bold=True)
-
-    sec_focus = "Qué mejorar primero" if es else "What to work on first"
-    draw.text((MARGIN, y), sec_focus, fill=INK, font=f_sec)
-    y += 40
+    draw.text(
+        (MARGIN, y),
+        "QUÉ MEJORAR PRIMERO" if es else "WHAT TO WORK ON FIRST",
+        fill=MUTED,
+        font=f_h4,
+    )
+    y += 32
 
     focus_items = list(rep.get("focus") or [])[:3]
     if focus_items:
         for idx, item in enumerate(focus_items):
             hl, det, tip = _focus_text(item, lang)
-            card_h = 122
-            _draw_card(
+            card_h = 114
+            _draw_panel(
                 draw,
                 (MARGIN, y, PAGE_W - MARGIN, y + card_h),
-                accent_left=CORAL if idx == 0 else AMBER,
+                fill=PANEL,
+                accent_left=RIVAL if idx == 0 else BORDER,
             )
-            # Number badge + headline
-            num_txt = f"#{idx + 1}"
-            draw.rounded_rectangle(
-                (MARGIN + 22, y + 16, MARGIN + 60, y + 44),
-                radius=8,
-                fill=CORAL_LT if idx == 0 else AMBER_LT,
-            )
-            draw.text(
-                (MARGIN + 30, y + 20),
-                num_txt,
-                fill=CORAL if idx == 0 else AMBER,
-                font=f_badge,
-            )
-            draw.text((MARGIN + 72, y + 16), hl, fill=INK, font=f_h3)
+            draw.text((MARGIN + 22, y + 14), hl, fill=INK, font=f_h3)
 
-            # Confidence pill on right
-            conf = item.get("confidence")
-            conf_txt = (
-                ("Prioridad alta" if conf == "high" else "Indicio")
-                if es
-                else ("High priority" if conf == "high" else "Signal")
-            )
-            cw = int(draw.textlength(conf_txt, font=f_badge)) + 20
-            cx0 = PAGE_W - MARGIN - 18 - cw
-            draw.rounded_rectangle(
-                (cx0, y + 16, cx0 + cw, y + 42),
-                radius=10,
-                fill=CORAL_LT if conf == "high" else (241, 245, 249),
-            )
-            draw.text(
-                (cx0 + 10, y + 20),
-                conf_txt,
-                fill=CORAL if conf == "high" else MUTED,
-                font=f_badge,
-            )
+            if item.get("confidence") == "hint":
+                conf_txt = "Indicio" if es else "Signal"
+                cw = int(draw.textlength(conf_txt, font=f_badge)) + 18
+                cx0 = PAGE_W - MARGIN - 16 - cw
+                draw.rounded_rectangle((cx0, y + 14, cx0 + cw, y + 38), radius=9, fill=WHITE)
+                draw.text((cx0 + 9, y + 17), conf_txt, fill=MUTED, font=f_badge)
 
-            draw.text((MARGIN + 24, y + 52), det, fill=INK, font=f_body)
-            tip_lines = _wrap(draw, tip, f_tip, PAGE_W - 2 * MARGIN - 48, max_lines=2)
+            draw.text((MARGIN + 22, y + 48), det, fill=INK, font=f_body)
+            tip_lines = _wrap(draw, tip, f_tip, PAGE_W - 2 * MARGIN - 44, max_lines=1)
             draw.text(
-                (MARGIN + 24, y + 80), tip_lines[0] if tip_lines else "", fill=MUTED, font=f_tip
+                (MARGIN + 22, y + 78), tip_lines[0] if tip_lines else "", fill=MUTED, font=f_tip
             )
-            y += card_h + 14
+            y += card_h + 12
     else:
         status = rep.get("focus_status")
         msg = (
             (
                 "Sin un patrón dominante de fallos: partido equilibrado."
                 if status == "balanced"
-                else "Faltan puntos con ganador marcado para detectar prioridades."
+                else "Marca quién gana los puntos para ver qué mejorar primero."
             )
             if es
             else (
@@ -681,141 +696,145 @@ def _render_page_1(
                 else "Mark point winners to surface prioritized takeaways."
             )
         )
-        _draw_card(draw, (MARGIN, y, PAGE_W - MARGIN, y + 78), accent_left=EMERALD)
-        draw.text((MARGIN + 24, y + 26), msg, fill=MUTED, font=f_body)
-        y += 92
+        _draw_panel(draw, (MARGIN, y, PAGE_W - MARGIN, y + 66), fill=PANEL)
+        draw.text((MARGIN + 20, y + 22), msg, fill=MUTED, font=f_body)
+        y += 80
 
     strength = rep.get("strength")
     if strength:
         st_hl, st_det = _strength_text(strength, lang)
-        _draw_card(
-            draw,
-            (MARGIN, y, PAGE_W - MARGIN, y + 66),
-            fill=EMERALD_LT,
-            outline=(167, 224, 208),
-            accent_left=EMERALD,
+        _draw_panel(draw, (MARGIN, y, PAGE_W - MARGIN, y + 58), fill=TINT)
+        draw.ellipse((MARGIN + 18, y + 23, MARGIN + 30, y + 35), fill=ME)
+        draw.text(
+            (MARGIN + 40, y + 17), f"{st_hl} — {st_det}", fill=ACCENT, font=_font(20, bold=True)
         )
-        prefix = "Lo que te funciona: " if es else "What's working: "
-        draw.text((MARGIN + 24, y + 20), f"{prefix}{st_hl} — {st_det}", fill=EMERALD, font=f_h3)
-        y += 84
+        y += 78
     else:
-        y += 10
+        y += 14
 
-    # 4. «Saque, resto y 3.ª bola»
     opening = rep.get("opening") or {}
-    if opening and y < PAGE_H - 420:
+    if opening and y < PAGE_H - 340:
         draw.text(
             (MARGIN, y),
-            "Saque, resto y 3.ª bola" if es else "Serve, receive & 3rd ball",
-            fill=INK,
-            font=f_sec,
+            "SAQUE, RESTO Y 3.ª BOLA" if es else "SERVE, RECEIVE & 3RD BALL",
+            fill=MUTED,
+            font=f_h4,
         )
-        y += 40
+        y += 32
+
         srv = opening.get("serve") or {}
         rcv = opening.get("receive") or {}
         thd = opening.get("third") or {}
-
         srv_depth = srv.get("by_depth") or {}
         rcv_depth = rcv.get("vs_depth") or {}
         thd_kind = thd.get("by_kind") or {}
         rcv_err_n = int((rcv.get("direct_errors") or {}).get("n") or 0)
 
-        col_w = (PAGE_W - 2 * MARGIN - 2 * 18) // 3
-        box_h = 166
-        blocks = [
+        def _fmt_wl(b: dict) -> str:
+            n, w = int(b.get("n") or 0), int(b.get("won") or 0)
+            return f"{w}/{n} ({_pct(w, n)})" if n else "—"
+
+        def _fmt_err(b: dict) -> str:
+            n, e, w = int(b.get("n") or 0), int(b.get("errors") or 0), int(b.get("won") or 0)
+            return (f"{e} fallos · {w}/{n}" if es else f"{e} err · {w}/{n}") if n else "—"
+
+        rcv_total_lbl = (
+            f"{rcv_err_n} {'fallos directos' if es else 'direct errors'} / {int(rcv.get('n') or 0)}"
+            if rcv.get("n")
+            else "—"
+        )
+        thd_err = int(thd.get("errors") or 0)
+        thd_n = int(thd.get("n") or 0)
+        thd_total_lbl = f"{thd_err} {'fallos' if es else 'errors'} / {thd_n}" if thd_n else "—"
+        vs_short = _fmt_err(rcv_depth.get("short") or {})
+        vs_long = _fmt_err(rcv_depth.get("long") or {})
+        fh_err = _fmt_err(thd_kind.get("forehand") or {})
+        bh_err = _fmt_err(thd_kind.get("backhand") or {})
+        rows_data = [
             (
                 "Tu saque" if es else "Your serve",
-                srv,
-                int(srv.get("won") or 0),
                 [
-                    ("Corto" if es else "Short", srv_depth.get("short") or {}),
-                    ("Largo" if es else "Long", srv_depth.get("long") or {}),
+                    (f"Total {_fmt_wl(srv)}", ME),
+                    (
+                        f"{'Corto' if es else 'Short'} {_fmt_wl(srv_depth.get('short') or {})}",
+                        BORDER,
+                    ),
+                    (f"{'Largo' if es else 'Long'} {_fmt_wl(srv_depth.get('long') or {})}", BORDER),
                 ],
-                EMERALD,
             ),
             (
                 "Tu resto" if es else "Your receive",
-                rcv,
-                rcv_err_n,
                 [
-                    ("Vs corto" if es else "Vs short", rcv_depth.get("short") or {}),
-                    ("Vs largo" if es else "Vs long", rcv_depth.get("long") or {}),
+                    (rcv_total_lbl, RIVAL if rcv_err_n else BORDER),
+                    (f"{'Vs corto' if es else 'Vs short'} {vs_short}", BORDER),
+                    (f"{'Vs largo' if es else 'Vs long'} {vs_long}", BORDER),
                 ],
-                CORAL,
             ),
             (
                 "Tu 3.ª bola" if es else "Your 3rd ball",
-                thd,
-                int(thd.get("errors") or 0),
                 [
-                    ("Derecha" if es else "Forehand", thd_kind.get("forehand") or {}),
-                    ("Revés" if es else "Backhand", thd_kind.get("backhand") or {}),
+                    (thd_total_lbl, ME if thd_err == 0 else RIVAL),
+                    (f"{'Derecha' if es else 'Forehand'} {fh_err}", BORDER),
+                    (f"{'Revés' if es else 'Backhand'} {bh_err}", BORDER),
                 ],
-                EMERALD,
             ),
         ]
-        for bi, (btitle, ov_b, main_num, subs, accent) in enumerate(blocks):
-            bx = MARGIN + bi * (col_w + 18)
-            _draw_card(draw, (bx, y, bx + col_w, y + box_h), radius=14)
-            draw.text((bx + 18, y + 14), btitle, fill=MUTED, font=f_klbl)
-            bn = int(ov_b.get("n") or 0)
-            if bi == 0:
-                main_val = f"{main_num}/{bn} ({_pct(main_num, bn)})" if bn else "—"
-            else:
-                main_val = (
-                    (f"{main_num} fallos / {bn}" if es else f"{main_num} errors / {bn}")
-                    if bn
-                    else "—"
+        f_chip = _font(17)
+        for rlbl, chips in rows_data:
+            row_h = 60
+            _draw_panel(draw, (MARGIN, y, PAGE_W - MARGIN, y + row_h), fill=PANEL, radius=10)
+            draw.text((MARGIN + 18, y + 18), rlbl, fill=INK, font=_font(19, bold=True))
+            cx = MARGIN + 175
+            for c_txt, c_out in chips:
+                if cx + draw.textlength(c_txt, font=f_chip) + 26 > PAGE_W - MARGIN - 10:
+                    break
+                c_ink = ACCENT if c_out == ME else (RIVAL if c_out == RIVAL else INK)
+                cw = _draw_chip(
+                    draw, cx, y + 13, c_txt, f_chip, fill=WHITE, outline=c_out, ink=c_ink
                 )
-            draw.text(
-                (bx + 18, y + 44), main_val, fill=accent if bn else MUTED, font=_font(24, bold=True)
-            )
-            sy = y + 86
-            for slbl, sb in subs:
-                sn = int(sb.get("n") or 0)
-                sw_v = int(sb.get("won") or 0)
-                se_v = int(sb.get("errors") or 0)
-                if sn:
-                    sval = (
-                        f"{sw_v}/{sn} ({_pct(sw_v, sn)})"
-                        if bi == 0
-                        else f"{se_v} err · {sw_v}/{sn}"
-                    )
-                else:
-                    sval = "—"
-                draw.text((bx + 18, sy), slbl, fill=INK, font=f_tip)
-                tw = draw.textlength(sval, font=f_tip)
-                draw.text((bx + col_w - 18 - tw, sy), sval, fill=MUTED, font=f_tip)
-                sy += 30
-        y += box_h + 28
+                cx += cw + 10
+            y += row_h + 10
+        y += 14
 
-    # 5. «Qué entrenar esta semana» action box at bottom of page 1
-    if focus_items and y < PAGE_H - 180:
-        box_h = min(145, PAGE_H - 86 - y)
-        if box_h >= 100:
-            _draw_card(
+    if focus_items and y < PAGE_H - 160:
+        top_hl, _, top_tip = _focus_text(focus_items[0], lang)
+        wrapped = _wrap(
+            draw, f"{top_hl} — {top_tip}", f_tip, PAGE_W - 2 * MARGIN - 44, max_lines=2
+        )
+        box_h = min(56 + max(1, len(wrapped)) * 28, PAGE_H - 86 - y)
+        if box_h >= 78:
+            _draw_panel(
                 draw,
                 (MARGIN, y, PAGE_W - MARGIN, y + box_h),
-                fill=(240, 249, 255),
-                outline=(186, 230, 253),
-                accent_left=(2, 132, 199),
+                fill=TINT,
+                accent_left=ACCENT,
             )
-            hdr = (
-                "Sugerencia para tu próximo entrenamiento"
-                if es
-                else "Suggested focus for your next practice"
-            )
-            draw.text((MARGIN + 24, y + 16), hdr, fill=(3, 105, 161), font=f_h3)
-            top_hl, _, top_tip = _focus_text(focus_items[0], lang)
-            line1 = f"• {top_hl}: {top_tip}"
-            wrapped = _wrap(draw, line1, f_tip, PAGE_W - 2 * MARGIN - 48, max_lines=2)
-            ly = y + 52
+            hdr = "Para tu próximo entrenamiento" if es else "For your next practice session"
+            draw.text((MARGIN + 22, y + 14), hdr, fill=ACCENT, font=_font(19, bold=True))
+            ly = y + 46
             for ln in wrapped:
-                draw.text((MARGIN + 24, ly), ln, fill=INK, font=f_tip)
-                ly += 28
+                draw.text((MARGIN + 22, ly), ln, fill=INK, font=f_tip)
+                ly += 26
 
     _draw_footer(draw, 1, total_pages, lang)
     return img
+
+
+def _court_project(
+    x_cm: float, past_cm: float, height_cm: float, x0: int, y0: int, w: int, h: int
+) -> tuple[int, int]:
+    """Exact uniform-scale perspective projection from Court.tsx centered in ``(w, h)``."""
+    behind, above, ahead, down = 480.0, 760.0, 0.526, 0.851
+    away = past_cm + behind
+    below = above - height_cm
+    depth = away * ahead + below * down
+    up = away * down - below * ahead
+    sx = min(351.0, max(9.0, 180.0 + (x_cm - TABLE_WIDTH_CM / 2.0) / depth * 1063.0))
+    sy = min(461.0, max(9.0, 254.0 - up / depth * 1063.0))
+    scale = min(w / 360.0, h / 470.0)
+    ox = x0 + (w - 360.0 * scale) / 2.0
+    oy = y0 + (h - 470.0 * scale) / 2.0
+    return int(round(ox + sx * scale)), int(round(oy + sy * scale))
 
 
 def _draw_2d_shot_court(
@@ -827,82 +846,97 @@ def _draw_2d_shot_court(
     shots: list[dict],
     lang: str,
 ) -> None:
-    """Draw a clean 2D ITTF court (you at bottom) plotting your shots: in, net & out."""
+    """Draw the exact quiet perspective court from ``Court.tsx``."""
     es = lang == "es"
-    pad_x, pad_y = 62, 54
-    tw = w - 2 * pad_x
-    th = h - 2 * pad_y
-    cx0, cy0 = x0 + pad_x, y0 + pad_y
-    cx1, cy1 = cx0 + tw, cy0 + th
-    net_y = cy0 + th // 2
+    half_len = TABLE_LENGTH_CM * 0.5
 
-    # Outer out-of-bounds apron
-    draw.rounded_rectangle(
-        (x0, y0, x0 + w, y0 + h), radius=14, fill=(241, 245, 249), outline=BORDER, width=2
+    def pt(x_cm: float, past_cm: float, z_cm: float = 0.0) -> tuple[int, int]:
+        return _court_project(x_cm, past_cm, z_cm, x0, y0, w, h)
+
+    draw.rounded_rectangle((x0, y0, x0 + w, y0 + h), radius=14, fill=FLOOR)
+
+    surf = [
+        pt(0.0, -half_len),
+        pt(TABLE_WIDTH_CM, -half_len),
+        pt(TABLE_WIDTH_CM, half_len),
+        pt(0.0, half_len),
+    ]
+    draw.polygon(surf, fill=SURFACE)
+    draw.line([*surf, surf[0]], fill=WHITE, width=4)
+    draw.line(
+        [pt(TABLE_WIDTH_CM / 2, -half_len), pt(TABLE_WIDTH_CM / 2, half_len)], fill=WHITE, width=2
     )
-    # Blue ITTF table surface
-    draw.rectangle((cx0, cy0, cx1, cy1), fill=BLUE_COURT)
-    draw.rectangle((cx0, cy0, cx1, cy1), outline=WHITE, width=3)
-    draw.line((cx0 + tw // 2, cy0, cx0 + tw // 2, cy1), fill=(220, 232, 250), width=2)
-    # Net line extending past sidelines
-    draw.line((cx0 - 16, net_y, cx1 + 16, net_y), fill=(15, 23, 42), width=4)
-    draw.line((cx0 - 16, net_y - 2, cx1 + 16, net_y - 2), fill=WHITE, width=2)
+
+    for c in (1, 2):
+        gx = TABLE_WIDTH_CM * c / 3.0
+        draw.line([pt(gx, 0.0), pt(gx, half_len)], fill=(203, 224, 218), width=1)
+    for r in (1, 2):
+        gy = half_len * r / 3.0
+        draw.line([pt(0.0, gy), pt(TABLE_WIDTH_CM, gy)], fill=(203, 224, 218), width=1)
 
     f_lbl = _font(15, bold=True)
-    top_l = "Fondo del rival" if es else "Opponent end"
-    bot_l = "Tu lado" if es else "Your end"
+    top_l = "Rival" if es else "Opponent"
+    bot_l = "Tú" if es else "You"
+    tx, ty = pt(TABLE_WIDTH_CM / 2, half_len + 46)
+    bx, by = pt(TABLE_WIDTH_CM / 2, -half_len - 52)
     draw.text(
-        (cx0 + tw // 2 - draw.textlength(top_l, font=f_lbl) / 2, y0 + 14),
+        (tx - draw.textlength(top_l, font=f_lbl) / 2, max(y0 + 12, ty - 10)),
         top_l,
         fill=MUTED,
         font=f_lbl,
     )
     draw.text(
-        (cx0 + tw // 2 - draw.textlength(bot_l, font=f_lbl) / 2, cy1 + 14),
+        (bx - draw.textlength(bot_l, font=f_lbl) / 2, min(y0 + h - 26, by)),
         bot_l,
-        fill=MUTED,
+        fill=INK,
         font=f_lbl,
     )
 
-    half_len = TABLE_LENGTH_CM * 0.5  # 137 cm
     mine = [s for s in shots if s.get("mine") and s.get("ends")]
-
-    def map_pt(spot: list[float], is_net: bool = False) -> tuple[int, int]:
-        sx, sy = float(spot[0]), float(spot[1])
-        u = sx / TABLE_WIDTH_CM
-        px = int(round(cx0 + max(-0.14, min(1.14, u)) * tw))
-        px = max(x0 + 16, min(x0 + w - 16, px))
-        if is_net:
-            return px, net_y
-        v = sy / half_len  # 0 at net -> 1 at rival baseline
-        py = int(round(net_y - max(-0.08, min(1.14, v)) * (th * 0.5)))
-        py = max(y0 + 38, min(y0 + h - 18, py))
-        return px, py
-
     for s in mine:
         ends = s.get("ends")
-        if ends == "in" and s.get("land"):
-            px, py = map_pt(s["land"])
+        land = s.get("land")
+        miss_pt = s.get("miss")
+        if ends == "in" and isinstance(land, (list, tuple)) and len(land) >= 2:
+            lx = min(TABLE_WIDTH_CM - 2.0, max(2.0, float(land[0])))
+            ly = min(half_len - 2.0, max(16.0, float(land[1])))
+            px, py = pt(lx, ly)
             r = 6
             if s.get("guess"):
-                draw.ellipse((px - r, py - r, px + r, py + r), outline=(110, 231, 183), width=2)
+                draw.ellipse((px - r, py - r, px + r, py + r), fill=WHITE, outline=ME, width=2)
             else:
-                draw.ellipse(
-                    (px - r, py - r, px + r, py + r),
-                    fill=(52, 211, 153),
-                    outline=WHITE,
-                    width=1,
-                )
-        elif ends == "net" and s.get("miss"):
-            px, py = map_pt(s["miss"], is_net=True)
+                draw.ellipse((px - r, py - r, px + r, py + r), fill=ME, outline=WHITE, width=2)
+        elif ends == "out" and isinstance(miss_pt, (list, tuple)) and len(miss_pt) >= 2:
+            px, py = pt(float(miss_pt[0]), float(miss_pt[1]))
             d = 6
-            draw.line((px - d, py - d, px + d, py + d), fill=(251, 146, 60), width=3)
-            draw.line((px - d, py + d, px + d, py - d), fill=(251, 146, 60), width=3)
-        elif ends == "out" and s.get("miss"):
-            px, py = map_pt(s["miss"])
-            d = 6
-            draw.line((px - d, py - d, px + d, py + d), fill=CORAL, width=3)
-            draw.line((px - d, py + d, px + d, py - d), fill=CORAL, width=3)
+            draw.line((px - d, py - d, px + d, py + d), fill=WHITE, width=6)
+            draw.line((px - d, py + d, px + d, py - d), fill=WHITE, width=6)
+            draw.line((px - d, py - d, px + d, py + d), fill=MISS_RED, width=3)
+            draw.line((px - d, py + d, px + d, py - d), fill=MISS_RED, width=3)
+
+    net_h = 30.0
+    left_n, right_n = -14.0, TABLE_WIDTH_CM + 14.0
+    net_poly = [
+        pt(left_n, 0.0, 0.0),
+        pt(left_n, 0.0, net_h),
+        pt(right_n, 0.0, net_h),
+        pt(right_n, 0.0, 0.0),
+    ]
+    draw.polygon(net_poly, outline=(124, 135, 144))
+    for k in range(1, 20):
+        nx = left_n + (right_n - left_n) * k / 20.0
+        draw.line([pt(nx, 0.0, 0.0), pt(nx, 0.0, net_h)], fill=(156, 166, 174), width=1)
+    draw.line([pt(left_n, 0.0, net_h), pt(right_n, 0.0, net_h)], fill=INK, width=3)
+
+    for s in mine:
+        miss_pt = s.get("miss")
+        if s.get("ends") == "net" and isinstance(miss_pt, (list, tuple)) and len(miss_pt) >= 1:
+            px, py = pt(float(miss_pt[0]), 0.0, net_h * 0.55)
+            d = 5
+            draw.line((px - d, py - d, px + d, py + d), fill=WHITE, width=5)
+            draw.line((px - d, py + d, px + d, py - d), fill=WHITE, width=5)
+            draw.line((px - d, py - d, px + d, py + d), fill=MISS_RED, width=3)
+            draw.line((px - d, py + d, px + d, py - d), fill=MISS_RED, width=3)
 
 
 def _draw_miss_heatmap_court(
@@ -914,28 +948,25 @@ def _draw_miss_heatmap_court(
     shots: list[dict],
     lang: str,
 ) -> None:
-    """Draw a 3x3 miss-rate heatmap on your half of the table for incoming opponent balls."""
+    """Draw a quiet borderless 3x3 miss-rate heatmap matching ``Shots.tsx``."""
     es = lang == "es"
-    draw.rounded_rectangle(
-        (x0, y0, x0 + w, y0 + h), radius=14, fill=(241, 245, 249), outline=BORDER, width=2
-    )
-    pad_x, pad_y = 40, 56
+    pad_x, pad_y = 14, 48
     gw = w - 2 * pad_x
     gh = h - 2 * pad_y
     gx0, gy0 = x0 + pad_x, y0 + pad_y
 
     f_lbl = _font(15, bold=True)
-    f_cell = _font(22, bold=True)
+    f_cell = _font(24, bold=True)
     f_sub = _font(15)
     net_lbl = "Red" if es else "Net"
     end_lbl = "Tu fondo (vista desde tu lado)" if es else "Your baseline (your view)"
     draw.text(
-        (gx0 + gw // 2 - draw.textlength(net_lbl, font=f_lbl) / 2, y0 + 16),
+        (gx0 + gw // 2 - draw.textlength(net_lbl, font=f_lbl) / 2, y0 + 10),
         net_lbl,
         fill=MUTED,
         font=f_lbl,
     )
-    draw.line((gx0 - 12, gy0 - 8, gx0 + gw + 12, gy0 - 8), fill=INK, width=3)
+    draw.line((gx0, gy0 - 10, gx0 + gw, gy0 - 10), fill=INK, width=3)
     draw.text(
         (gx0 + gw // 2 - draw.textlength(end_lbl, font=f_lbl) / 2, gy0 + gh + 16),
         end_lbl,
@@ -943,19 +974,17 @@ def _draw_miss_heatmap_court(
         font=f_lbl,
     )
 
-    # Aggregate incoming opponent balls by (row 0=short..2=long, col 0=left..2=right from YOUR view)
     tot = [[0] * 3 for _ in range(3)]
     miss = [[0] * 3 for _ in range(3)]
     half_len = TABLE_LENGTH_CM * 0.5
     for i, s in enumerate(shots):
-        if s.get("mine") or not s.get("land"):
+        land = s.get("land")
+        if s.get("mine") or not isinstance(land, (list, tuple)) or len(land) < 2:
             continue
-        lx, ly = float(s["land"][0]), float(s["land"][1])
-        # Opponent's left is your right -> mirror X
+        lx, ly = float(land[0]), float(land[1])
         c = min(2, max(0, int((TABLE_WIDTH_CM - lx) / (TABLE_WIDTH_CM / 3.0))))
         r = min(2, max(0, int(ly / (half_len / 3.0))))
         tot[r][c] += 1
-        # Check if next shot in same rally was mine and missed (or rally ended with no return)
         nxt = (
             shots[i + 1]
             if i + 1 < len(shots) and shots[i + 1].get("rally") == s.get("rally")
@@ -964,33 +993,34 @@ def _draw_miss_heatmap_court(
         if nxt is None or (nxt.get("mine") and nxt.get("ends") in ("net", "out")):
             miss[r][c] += 1
 
-    cell_w = (gw - 12) // 3
-    cell_h = (gh - 12) // 3
+    cell_w = (gw - 16) // 3
+    cell_h = (gh - 16) // 3
     max_rate = max(
         (miss[r][c] / tot[r][c] for r in range(3) for c in range(3) if tot[r][c] >= 2),
         default=0.5,
     )
     for r in range(3):
         for c in range(3):
-            cx = gx0 + c * (cell_w + 6)
-            cy = gy0 + r * (cell_h + 6)
+            cx = gx0 + c * (cell_w + 8)
+            cy = gy0 + r * (cell_h + 8)
             t_n, m_n = tot[r][c], miss[r][c]
             if t_n == 0:
                 fill, ink = _HEAT_RAMP[0]
             else:
                 rate = m_n / t_n
                 step = min(
-                    len(_HEAT_RAMP) - 1, 1 + int(rate / max(0.25, max_rate) * (len(_HEAT_RAMP) - 2))
+                    len(_HEAT_RAMP) - 1,
+                    1 + int(rate / max(0.25, max_rate) * (len(_HEAT_RAMP) - 2)),
                 )
                 fill, ink = _HEAT_RAMP[step]
             draw.rounded_rectangle((cx, cy, cx + cell_w, cy + cell_h), radius=10, fill=fill)
             main_t = _pct(m_n, t_n) if t_n >= 2 else (f"{m_n}/{t_n}" if t_n else "—")
             mw = draw.textlength(main_t, font=f_cell)
             draw.text(
-                (cx + (cell_w - mw) / 2, cy + cell_h // 2 - 20), main_t, fill=ink, font=f_cell
+                (cx + (cell_w - mw) / 2, cy + cell_h // 2 - 22), main_t, fill=ink, font=f_cell
             )
             if t_n:
-                sub_t = f"{m_n}/{t_n}"
+                sub_t = f"{m_n} de {t_n}" if es else f"{m_n} of {t_n}"
                 sw = draw.textlength(sub_t, font=f_sub)
                 draw.text(
                     (cx + (cell_w - sw) / 2, cy + cell_h // 2 + 12), sub_t, fill=ink, font=f_sub
@@ -1008,129 +1038,150 @@ def _render_page_2(
     img = Image.new("RGB", (PAGE_W, PAGE_H), BG)
     draw = ImageDraw.Draw(img)
 
-    # Compact page 2 header
-    draw.rectangle((0, 0, PAGE_W, 92), fill=HEADER_BG)
-    draw.rectangle((0, 88, PAGE_W, 92), fill=EMERALD)
-    hdr_t = (
-        f"TT-data · MAPA Y DESGLOSE TÉCNICO — {title[:42]}"
-        if es
-        else f"TT-data · COURT MAP & TECHNICAL BREAKDOWN — {title[:42]}"
+    short_title = title if len(title) <= 34 else f"{title[:33].rstrip()}…"
+    y = _draw_brand_bar(
+        draw,
+        f"MAPA Y DETALLE · {short_title}" if es else f"COURT MAP & DETAIL · {short_title}",
     )
-    draw.text((MARGIN, 30), hdr_t, fill=WHITE, font=_font(22, bold=True))
 
-    y = 122
-    f_sec = _font(24, bold=True)
-    f_lbl = _font(19, bold=True)
-    f_sub = _font(18)
+    f_h4 = _font(17, bold=True)
+    f_lbl = _font(18, bold=True)
+    f_sub = _font(17)
 
     shots = list(rep.get("shots") or [])
-    court_w = (PAGE_W - 2 * MARGIN - 28) // 2
-    court_h = 460
+    court_w = (PAGE_W - 2 * MARGIN - 36) // 2
+    court_h = 540
 
     draw.text(
-        (MARGIN, y), "Dónde van tus bolas" if es else "Where your balls go", fill=INK, font=f_sec
+        (MARGIN, y),
+        "DÓNDE VAN TUS BOLAS" if es else "WHERE YOUR BALLS GO",
+        fill=MUTED,
+        font=f_h4,
     )
     draw.text(
-        (MARGIN + court_w + 28, y),
-        "Bolas del rival que fallas" if es else "Incoming balls you miss",
-        fill=INK,
-        font=f_sec,
+        (MARGIN + court_w + 36, y),
+        "BOLAS DEL RIVAL QUE FALLAS" if es else "INCOMING BALLS YOU MISS",
+        fill=MUTED,
+        font=f_h4,
     )
-    y += 38
+    y += 32
 
     _draw_2d_shot_court(draw, MARGIN, y, court_w, court_h, shots, lang)
-    _draw_miss_heatmap_court(draw, MARGIN + court_w + 28, y, court_w, court_h, shots, lang)
+    _draw_miss_heatmap_court(draw, MARGIN + court_w + 36, y, court_w, court_h, shots, lang)
 
-    y += court_h + 16
-    # Compact legend under courts
+    y += court_h + 18
     mine_shots = [s for s in shots if s.get("mine") and s.get("ends")]
     n_in = sum(1 for s in mine_shots if s.get("ends") == "in")
     n_net = sum(1 for s in mine_shots if s.get("ends") == "net")
     n_out = sum(1 for s in mine_shots if s.get("ends") == "out")
-    leg_l = (
-        f"Dentro: {n_in} ({_pct(n_in, len(mine_shots))})   ·   Red: {n_net}   ·   Fuera: {n_out}"
-        if es
-        else f"In: {n_in} ({_pct(n_in, len(mine_shots))})   ·   Net: {n_net}   ·   Out: {n_out}"
-    )
+    fates = [
+        ("Dentro" if es else "In", n_in, ME),
+        ("A la red" if es else "Net", n_net, MISS_RED),
+        ("Fuera" if es else "Out", n_out, MISS_RED),
+    ]
+    fw = (court_w - 16) // 3
+    f_fnum = _font(26, bold=True)
+    f_flbl = _font(15)
+    for fi, (fl, fn, fcol) in enumerate(fates):
+        fx = MARGIN + fi * (fw + 8)
+        draw.rounded_rectangle((fx, y, fx + fw, y + 66), radius=10, fill=PANEL)
+        v_t = str(fn)
+        draw.text(
+            (fx + (fw - draw.textlength(v_t, font=f_fnum)) / 2, y + 8),
+            v_t,
+            fill=fcol,
+            font=f_fnum,
+        )
+        draw.text(
+            (fx + (fw - draw.textlength(fl, font=f_flbl)) / 2, y + 40),
+            fl,
+            fill=MUTED,
+            font=f_flbl,
+        )
+
     leg_r = (
-        "Más oscuro = mayor tasa de fallo en esa zona"
+        "Más oscuro = mayor tasa de fallo en esa zona."
         if es
-        else "Darker = higher miss rate in that zone"
+        else "Darker = higher miss rate in that zone."
     )
-    draw.text((MARGIN + 4, y), leg_l, fill=MUTED, font=f_sub)
-    draw.text((MARGIN + court_w + 32, y), leg_r, fill=MUTED, font=f_sub)
+    draw.text((MARGIN + court_w + 48, y + 22), leg_r, fill=MUTED, font=f_sub)
 
-    y += 50
+    y += 96
+    draw.line((MARGIN, y, PAGE_W - MARGIN, y), fill=BORDER, width=1)
+    y += 28
 
-    # Bottom half: two structured breakdown columns
-    col_w = (PAGE_W - 2 * MARGIN - 28) // 2
+    col_w = (PAGE_W - 2 * MARGIN - 56) // 2
     col_l_x = MARGIN
-    col_r_x = MARGIN + col_w + 28
+    col_r_x = MARGIN + col_w + 56
+    draw.line((MARGIN + col_w + 28, y, MARGIN + col_w + 28, PAGE_H - 96), fill=BORDER, width=1)
 
-    # Left card: Rally phases + per-set breakdown
     rallies = [r for r in (rep.get("rallies") or []) if r.get("winner") in ("me", "rival")]
     phase_defs = (
         ("Saque y resto (1–2 golpes)" if es else "Serve & receive (1–2 shots)", "start"),
         ("3.º y 4.º golpe" if es else "3rd & 4th ball", "early"),
         ("Peloteo largo (5+ golpes)" if es else "Long rallies (5+ shots)", "long"),
     )
-    sets_list = sorted({int(r["set"]) for r in rallies if r.get("set") is not None})
-    left_h = 260 + min(5, len(sets_list)) * 58 + (40 if sets_list else 0)
-    left_h = min(left_h, PAGE_H - 96 - y)
-    _draw_card(draw, (col_l_x, y, col_l_x + col_w, y + left_h))
-    ly = y + 22
+    ly = y
     draw.text(
-        (col_l_x + 22, ly),
-        "Por duración del punto" if es else "By rally length",
-        fill=INK,
-        font=f_sec,
+        (col_l_x, ly),
+        "SEGÚN CUÁNTO DURA EL PUNTO" if es else "BY RALLY LENGTH",
+        fill=MUTED,
+        font=f_h4,
     )
-    ly += 42
+    f_leg = _font(14)
+    l_leg = "ganados · perdidos" if es else "won · lost"
+    draw.text(
+        (col_l_x + col_w - draw.textlength(l_leg, font=f_leg), ly + 3),
+        l_leg,
+        fill=MUTED,
+        font=f_leg,
+    )
+    ly += 34
     for plbl, pkey in phase_defs:
         sub = [r for r in rallies if r.get("phase") == pkey]
         won = sum(1 for r in sub if r.get("winner") == "me")
         lost = sum(1 for r in sub if r.get("winner") == "rival")
-        ly = _draw_duel_bar(draw, col_l_x + 22, ly, col_w - 44, plbl, won, lost, f_lbl, f_sub, lang)
+        ly = _draw_duel_bar(draw, col_l_x, ly, col_w, plbl, won, lost, f_lbl, f_sub, lang)
 
-    if sets_list and ly + 90 < y + left_h:
-        ly += 12
-        draw.text((col_l_x + 22, ly), "Por set" if es else "By game", fill=INK, font=f_sec)
-        ly += 38
+    sets_list = sorted({int(r["set"]) for r in rallies if r.get("set") is not None})
+    if sets_list and ly + 100 < PAGE_H - 90:
+        ly += 18
+        draw.text((col_l_x, ly), "POR SET" if es else "BY GAME", fill=MUTED, font=f_h4)
+        ly += 34
         for snum in sets_list[:5]:
-            if ly + 56 > y + left_h:
+            if ly + 62 > PAGE_H - 86:
                 break
             sub = [r for r in rallies if r.get("set") == snum]
             won = sum(1 for r in sub if r.get("winner") == "me")
             lost = sum(1 for r in sub if r.get("winner") == "rival")
             slbl = f"Set {snum}" if es else f"Game {snum}"
-            ly = _draw_duel_bar(
-                draw, col_l_x + 22, ly, col_w - 44, slbl, won, lost, f_lbl, f_sub, lang
-            )
+            ly = _draw_duel_bar(draw, col_l_x, ly, col_w, slbl, won, lost, f_lbl, f_sub, lang)
 
-    # Right card: Stroke accuracy + Spin performance
-    _draw_card(draw, (col_r_x, y, col_r_x + col_w, y + left_h))
-    ry = y + 22
+    ry = y
     draw.text(
-        (col_r_x + 22, ry),
-        "Fiabilidad por golpe" if es else "Accuracy by stroke",
-        fill=INK,
-        font=f_sec,
+        (col_r_x, ry),
+        "FIABILIDAD POR GOLPE" if es else "ACCURACY BY STROKE",
+        fill=MUTED,
+        font=f_h4,
     )
-    ry += 42
-    stroke_defs = (
+    r_leg = "dentro · fallos" if es else "in · misses"
+    draw.text(
+        (col_r_x + col_w - draw.textlength(r_leg, font=f_leg), ry + 3),
+        r_leg,
+        fill=MUTED,
+        font=f_leg,
+    )
+    ry += 34
+    for slbl, skey in (
         ("Derecha" if es else "Forehand", "forehand"),
         ("Revés" if es else "Backhand", "backhand"),
         ("Saque" if es else "Serve", "serve"),
-    )
-    for slbl, skey in stroke_defs:
+    ):
         sub = [s for s in mine_shots if s.get("kind") == skey]
         s_in = sum(1 for s in sub if s.get("ends") == "in")
         s_bad = len(sub) - s_in
-        ry = _draw_duel_bar(
-            draw, col_r_x + 22, ry, col_w - 44, slbl, s_in, s_bad, f_lbl, f_sub, lang
-        )
+        ry = _draw_duel_bar(draw, col_r_x, ry, col_w, slbl, s_in, s_bad, f_lbl, f_sub, lang)
 
-    # Incoming opponent spin breakdown (returned vs missed)
     rec_spin: dict[str, list[int]] = {"top": [0, 0], "back": [0, 0]}
     for i, s in enumerate(shots):
         if s.get("mine") or s.get("spin") not in rec_spin:
@@ -1144,23 +1195,21 @@ def _render_page_2(
         missed = nxt is None or (nxt.get("mine") and nxt.get("ends") in ("net", "out"))
         rec_spin[sp][1 if missed else 0] += 1
 
-    if (sum(rec_spin["top"]) + sum(rec_spin["back"])) > 0 and ry + 150 < y + left_h:
-        ry += 12
+    if (sum(rec_spin["top"]) + sum(rec_spin["back"])) > 0 and ry + 160 < PAGE_H - 90:
+        ry += 18
         draw.text(
-            (col_r_x + 22, ry),
-            "Respuesta ante efecto rival" if es else "Return vs opponent spin",
-            fill=INK,
-            font=f_sec,
+            (col_r_x, ry),
+            "RESPUESTA ANTE EFECTO RIVAL" if es else "RETURN VS OPPONENT SPIN",
+            fill=MUTED,
+            font=f_h4,
         )
-        ry += 38
+        ry += 34
         for splbl, spkey in (
             ("Contra bola liftada" if es else "Vs topspin", "top"),
             ("Contra bola cortada" if es else "Vs backspin", "back"),
         ):
             ok_n, bad_n = rec_spin[spkey]
-            ry = _draw_duel_bar(
-                draw, col_r_x + 22, ry, col_w - 44, splbl, ok_n, bad_n, f_lbl, f_sub, lang
-            )
+            ry = _draw_duel_bar(draw, col_r_x, ry, col_w, splbl, ok_n, bad_n, f_lbl, f_sub, lang)
 
     _draw_footer(draw, 2, total_pages, lang)
     return img
