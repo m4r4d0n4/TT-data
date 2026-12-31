@@ -1122,6 +1122,9 @@ def _select_bullet_plan(
     scenes_dir: Path | None,
     clips: list[ExportClip],
     report: dict,
+    *,
+    style_3d: str = "ball",
+    camera_3d: str = "orbit",
 ) -> scene3d.BulletTimePlan | None:
     if scenes_dir is None or not scenes_dir.is_dir():
         return None
@@ -1136,6 +1139,8 @@ def _select_bullet_plan(
             [c.rally_index for c in clips],
             clip_bounds,
             shots_by_rally,
+            style=style_3d,
+            camera_mode=camera_3d,
         )
     except Exception:  # noqa: BLE001
         logger.warning("Could not build 3D Bullet-Time plan from %s", scenes_dir, exc_info=True)
@@ -1152,6 +1157,8 @@ def build_match_video(
     show_score: bool = True,
     show_trail: bool = False,
     show_3d: bool = False,
+    style_3d: str = "ball",
+    camera_3d: str = "orbit",
     overlays: dict[int, overlay.RallyOverlay] | None = None,
     scenes_dir: Path | None = None,
     progress: Callable[[float, str], None] | None = None,
@@ -1162,7 +1169,13 @@ def build_match_video(
     """Cut all real points of a match and composite a live TV scorebug into a shareable MP4."""
     width, height, duration, has_audio = _probe_video(source)
     clips = timeline_of(report, duration, show_score=show_score)
-    bullet_plan = _select_bullet_plan(scenes_dir, clips, report) if show_3d else None
+    bullet_plan = (
+        _select_bullet_plan(
+            scenes_dir, clips, report, style_3d=style_3d, camera_3d=camera_3d
+        )
+        if show_3d
+        else None
+    )
     return _render_clips(
         source,
         clips,
@@ -1196,6 +1209,8 @@ def build_highlights_video(
     vertical: bool = False,
     show_trail: bool = False,
     show_3d: bool = False,
+    style_3d: str = "ball",
+    camera_3d: str = "orbit",
     overlays: dict[int, overlay.RallyOverlay] | None = None,
     scenes_dir: Path | None = None,
     progress: Callable[[float, str], None] | None = None,
@@ -1211,7 +1226,13 @@ def build_highlights_video(
     chosen = [by_idx[item["rally"]] for item in ranked if item["rally"] in by_idx]
     if not chosen:
         raise ValueError("No hay jugadas válidas para exportar")
-    bullet_plan = _select_bullet_plan(scenes_dir, chosen, report) if show_3d else None
+    bullet_plan = (
+        _select_bullet_plan(
+            scenes_dir, chosen, report, style_3d=style_3d, camera_3d=camera_3d
+        )
+        if show_3d
+        else None
+    )
     return _render_clips(
         source,
         chosen,

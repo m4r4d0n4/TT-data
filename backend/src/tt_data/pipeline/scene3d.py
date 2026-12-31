@@ -79,6 +79,8 @@ class BulletTimePlan:
     scene: dict
     bodies: dict[str, BodyMesh] | None
     orbit_deg: float = 118.0
+    style: str = "ball"         # "ball" (clean Hawk-Eye ball-only) or "players"
+    camera_mode: str = "orbit"  # "orbit" (3/4 orbit) or "follow" (ball-tracking close-up)
 
 
 def _vec(p: list[float] | tuple[float, float, float]) -> np.ndarray:
@@ -280,23 +282,29 @@ def load_bodies(scenes_dir: Path) -> dict[str, BodyMesh] | None:
 
 
 def load_scene(scenes_dir: Path, rally_index: int) -> dict | None:
-    """Load one rally's 3D scene JSON if present and valid."""
+    """Load one rally's 3D scene JSON (or ball-only fallback from ``plan.json``)."""
+    from tt_data.pipeline import scenes as scenes_mod
+
     path = scenes_dir / f"{rally_index}.json"
-    if not path.is_file():
+    sc: dict | None = None
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                sc = raw
+        except (OSError, ValueError, TypeError):
+            sc = None
+    if sc is None:
+        sc = scenes_mod.ball_scene(scenes_dir, rally_index)
+    if (
+        not isinstance(sc, dict)
+        or not sc.get("camera")
+        or not sc.get("ball")
+        or sc.get("start") is None
+        or sc.get("end") is None
+    ):
         return None
-    try:
-        sc = json.loads(path.read_text(encoding="utf-8"))
-        if (
-            not isinstance(sc, dict)
-            or not sc.get("camera")
-            or not sc.get("ball")
-            or sc.get("start") is None
-            or sc.get("end") is None
-        ):
-            return None
-        return sc
-    except (OSError, ValueError, TypeError):
-        return None
+    return sc
 
 
 def _quat_to_mat(q: np.ndarray) -> np.ndarray:
@@ -386,9 +394,12 @@ def pick_bullet_time_plan(
     rally_indices: list[int],
     clip_bounds: dict[int, tuple[float, float]],
     shots_by_rally: dict[int, list[dict]],
+    *,
+    style: str = "ball",
+    camera_mode: str = "orbit",
 ) -> BulletTimePlan | None:
     """Pick the single most epic climax shot among the selected rallies for a 3D transition."""
-    bodies = load_bodies(scenes_dir)
+    bodies = load_bodies(scenes_dir) if style == "players" else None
     best: tuple[float, BulletTimePlan] | None = None
 
     for rank_pos, r_idx in enumerate(rally_indices):
@@ -448,6 +459,8 @@ def pick_bullet_time_plan(
                 t_resume=t_resume,
                 scene=sc,
                 bodies=bodies,
+                style=style,
+                camera_mode=camera_mode,
             )
             if best is None or score > best[0]:
                 best = (score, plan)

@@ -222,3 +222,38 @@ def test_unclear_spin_is_not_told():
     assert spin.name(0.05, 0.1) is None
     assert spin.name(0.6, 0.9) is None
     assert spin.name(-0.3, 0.1) == "back"
+
+
+def test_ball_only_scene_loads_from_plan_without_bodies(tmp_path):
+    from tt_data.pipeline import scene3d
+
+    sample_scene = dict(
+        fps=30.0,
+        start=1.0,
+        end=4.0,
+        me="near",
+        quality="good",
+        ball=[[76.0, 137.0, 20.0], [76.0, 100.0, 12.0]],
+        events=[dict(kind="hit", side="near", time=2.0, at=[76.0, 220.0, 20.0])],
+        flights=["seen"],
+        camera=dict(position=[76.0, 500.0, 140.0], forward=[0.0, -0.95, -0.3], fov=38.0),
+    )
+    (tmp_path / "plan.json").write_text(
+        json.dumps(dict(rallies=[dict(rally=2, scene=sample_scene)])), encoding="utf-8"
+    )
+    index = dict(rallies=[dict(rally=0, quality="none"), dict(rally=2, quality="good")])
+    assert scenes.ball_ready(index) == [2]
+    loaded = scenes.ball_scene(tmp_path, 2)
+    assert loaded is not None and loaded["players"] == {}
+    assert scenes.ball_scene(tmp_path, 99) is None
+
+    # scene3d.load_scene falls back to plan.json even when 2.json and bodies.json do not exist.
+    sc = scene3d.load_scene(tmp_path, 2)
+    assert sc is not None and sc["ball"] == sample_scene["ball"]
+    plan = scene3d.pick_bullet_time_plan(
+        tmp_path, [2], {2: (0.0, 5.0)}, {}, style="ball", camera_mode="follow"
+    )
+    assert plan is not None
+    assert plan.bodies is None
+    assert plan.style == "ball"
+    assert plan.camera_mode == "follow"
