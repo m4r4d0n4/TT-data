@@ -340,15 +340,23 @@ function stage(box: HTMLElement, players: () => boolean, clock: () => { time: nu
     const hit = shots.filter(s => s.time <= time).length - 1;
     const stroke = shots[hit];
     const first = stroke ? Math.round((stroke.time - scene.start) * scene.fps) : 0;
-    for (const { tube, start, count } of arcs) {
-      tube.visible = position > start;
+    let activeArc = -1;
+    arcs.forEach((a, idx) => {
+      if (position > a.start) activeArc = idx;
+    });
+    arcs.forEach(({ tube, start, count }, idx) => {
+      const keep = position > start && idx >= activeArc - 2;
+      tube.visible = keep;
+      if (!keep) return;
       tube.geometry.setDrawRange(0, Math.floor(Math.min(count, Math.max(0, position - start)) * 4) * 36);
-      tube.material.opacity = start < first ? .18 : .95;
-    }
+      tube.material.opacity = start < first ? (idx === activeArc - 1 ? .20 : .10) : .95;
+    });
     wave.visible = false;
+    const pastMarks = marks.filter(m => time >= m.time);
+    const keepMarks = new Set(pastMarks.slice(-4));
     for (const m of marks) {
       const age = time - m.time;
-      m.ring.visible = age >= 0;
+      m.ring.visible = keepMarks.has(m);
       if (age >= 0 && age < .45) {
         wave.visible = true;
         wave.position.copy(m.ring.position).y = .4;

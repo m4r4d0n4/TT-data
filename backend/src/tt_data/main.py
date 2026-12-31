@@ -1372,7 +1372,7 @@ def create_app(
         if index is None:
             return nothing | dict(
                 bodies_installed=installed,
-                state=state if job else ("none" if installed else "missing"),
+                state="missing" if not installed else state if job else "none",
             )
         others = not_points(match_id)
         include_gaps = get_match_or_404(match_id).scenes_gaps

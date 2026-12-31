@@ -726,28 +726,42 @@ def _draw_table_lines_and_bounces(
 
     cur = _ball_at(scene.get("ball"), (t_scene - scene["start"]) * scene["fps"])
     if cur is not None and 0 <= cur[0] <= WIDTH and 0 <= cur[2] <= LENGTH:
-        height = max(0.0, float(cur[1]) - 2)
-        sigma = 1.5 + min(height, 100) * 0.065
-        # Concentric projected contours approximate Gaussian falloff.
-        for r in np.linspace(3, 0.3, 10):
+        height = max(0.0, float(cur[1]) - 2.0)
+        sigma = 2.0 + min(height, 100.0) * 0.06
+        atten = 1.0 / (1.0 + height / 38.0)
+        # Concentric projected contours approximate a crisp soft contact shadow on the tabletop.
+        for r in np.linspace(2.6, 0.35, 7):
             disc(
                 cur[0],
                 cur[2],
                 sigma * r,
-                (8, 6, 5),
-                0.21 * r * math.exp(-0.5 * r * r) / (1 + height / 25),
+                (6, 5, 4),
+                min(0.45, 0.34 * math.exp(-0.45 * r * r) * atten),
             )
 
-    for ev in scene.get("events") or ():
+    bounces = [
+        ev
+        for ev in (scene.get("events") or ())
+        if ev.get("kind") == "bounce" and ev.get("at") and t_scene >= float(ev["time"])
+    ]
+    recent_bounces = bounces[-4:]
+    n_rb = len(recent_bounces)
+    for b_idx, ev in enumerate(recent_bounces):
         age = t_scene - float(ev["time"])
-        if ev.get("kind") != "bounce" or not ev.get("at") or age < 0:
-            continue
         x, z, _ = ev["at"]
-        disc(x, z, 4.2, (255, 224, 63), 0.32)
-        disc(x, z, 2.7, (255, 224, 63))
+        fade = 0.45 + 0.55 * ((b_idx + 1) / max(1, n_rb))
+        disc(x, z, 4.2, (255, 224, 63), 0.28 * fade)
+        disc(x, z, 2.5, (255, 224, 63), fade)
         if age < 0.55:
             u = age / 0.55
-            disc(x, z, 4 + 20 * u, (255, 249, 193), 1 - smoothstep(u), max(1, round(2 * scale)))
+            disc(
+                x,
+                z,
+                4.0 + 22.0 * u,
+                (255, 249, 200),
+                0.9 * (1.0 - smoothstep(u)),
+                max(1, round(2.0 * scale)),
+            )
 
 
 def _region(canvas, points, pad):
@@ -830,31 +844,39 @@ def _draw_ball_and_3d_ribbon(
     track = scene.get("ball") or []
     fps = float(scene.get("fps") or 30.0)
     cur = _ball_at(track, frame_pos)
-    samples = track[: int(frame_pos) + 1]
+    t_now = float(scene["start"]) + frame_pos / fps
+    hit_frames = sorted(
+        (float(e["time"]) - float(scene["start"])) * fps
+        for e in (scene.get("events") or ())
+        if e.get("kind") == "hit" and float(e["time"]) <= t_now
+    )
+    hit = hit_frames[-1] if hit_frames else 0.0
+    # Show only the last 2 previous strokes as subtle ghost arcs (avoids clutter on long rallies).
+    ghost_start = int(hit_frames[-3]) if len(hit_frames) >= 3 else 0
+    start_idx = max(0, min(int(frame_pos), ghost_start))
+    samples = track[start_idx : int(frame_pos) + 1]
     points = [_vec(p) if p is not None else None for p in samples]
     if cur is not None and frame_pos % 1:
         points.append(cur)
-    hit = max(
-        (
-            (e["time"] - scene["start"]) * fps
-            for e in scene.get("events", [])
-            if e["kind"] == "hit" and e["time"] <= scene["start"] + frame_pos / fps
-        ),
-        default=0,
-    )
     layers = {False: [[], []], True: [[], []]}
     mid = LENGTH / 2
 
     def front(z):
         return (z - mid) * (cam_pos[2] - mid) >= 0
 
-    for i, (a, b) in enumerate(zip(points, points[1:], strict=False)):
+    for rel_i, (a, b) in enumerate(zip(points, points[1:], strict=False)):
         if a is None or b is None:
             continue
-        speed = float(np.linalg.norm(b - a)) * fps / min(1.0, frame_pos - i)
+        i = start_idx + rel_i
+        dt_step = max(0.05, min(1.0, frame_pos - i))
+        speed = float(np.linalg.norm(b - a)) * fps / dt_step
         k = min(1.0, speed / 1800)
-        color = (round(77 - 51 * k), round(211 - 89 * k), 255)
         active = int(i >= int(hit))
+        color = (
+            (round(77 - 51 * k), round(211 - 89 * k), 255)
+            if active
+            else (195, 190, 175)
+        )
         if (a[2] - mid) * (b[2] - mid) < 0:
             cross = a + (b - a) * ((mid - a[2]) / (b[2] - a[2]))
             layers[front(a[2])][active].append((a, cross, color))
@@ -880,7 +902,7 @@ def _draw_ball_and_3d_ribbon(
                 if z > 10:
                     thick = max(1, min(18, round((1.5 if active else 1.0) * fy / z)))
                     strokes.append((tuple(a), tuple(b), segments[j][2], thick))
-            for extra, opacity in [(8, 0.10), (4, 0.18), (0, 1.0)] if active else [(0, 0.2)]:
+            for extra, opacity in [(8, 0.10), (4, 0.18), (0, 1.0)] if active else [(0, 0.16)]:
                 layer = roi.copy() if opacity < 1 else roi
                 for a, b, color, thick in strokes:
                     cv2.line(layer, a, b, color, thick + round(extra * scale), cv2.LINE_AA)
