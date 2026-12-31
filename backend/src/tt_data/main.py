@@ -27,6 +27,7 @@ from tt_data.models import (
     CreateSourceRequest,
     CreateSourceResponse,
     DetectedPerson,
+    ExportHighlightsRequest,
     ExportMatchRequest,
     ExtractMatchRequest,
     ExtractMatchResponse,
@@ -85,7 +86,7 @@ def create_app(
     build_jobs: dict[str, tuple[str, str]] = {}
     untold_matches: set[str] = set()  # their numbers go before the 3D of any other
     exports = JobManager(max_workers=1)
-    export_jobs: dict[str, str] = {}
+    export_jobs: dict[tuple[str, str], str] = {}
     export_lock = threading.Lock()
     reel_sem = threading.Semaphore(2)
     body_model = settings.data_dir / "tools" / "bodies"  # see scripts/install_bodies.py
@@ -717,13 +718,13 @@ def create_app(
             return meta | dict(filename=filename)
 
         with export_lock:
-            existing_id = export_jobs.get(match_id)
+            existing_id = export_jobs.get((match_id, "full"))
             existing = exports.get(existing_id) if existing_id else None
             if existing and existing.status in ("queued", "running"):
                 return existing
             dest.unlink(missing_ok=True)
             job = exports.submit("export", work, "En cola para exportar el partido")
-            export_jobs[match_id] = job.job_id
+            export_jobs[(match_id, "full")] = job.job_id
             return job
 
     @app.get("/api/matches/{match_id}/export/status")
@@ -733,7 +734,7 @@ def create_app(
         match = get_match_or_404(match_id)
         dest = store.match_dir(match_id) / "export.mp4"
         with export_lock:
-            job_id = export_jobs.get(match_id)
+            job_id = export_jobs.get((match_id, "full"))
             job = exports.get(job_id) if job_id else None
         ready = dest.is_file()
         return dict(
@@ -755,6 +756,115 @@ def create_app(
             dest,
             media_type="video/mp4",
             filename=broadcast.export_filename(match.name),
+        )
+
+    @app.get("/api/matches/{match_id}/highlights/preview")
+    def preview_highlights(
+        match_id: str,
+        top_n: Annotated[int, Query(ge=3, le=20)] = 8,
+        only_won: bool = True,
+    ) -> dict:
+        from tt_data.pipeline import broadcast
+
+        rep = report_of(match_id)
+        try:
+            items = broadcast.rank_best_rallies(rep, top_n=top_n, only_won=only_won)
+        except ValueError:
+            items = []
+        return dict(
+            items=items,
+            duration_sec=round(sum(it["duration_sec"] for it in items), 1),
+        )
+
+    @app.post("/api/matches/{match_id}/highlights/export", response_model=JobStatus)
+    def start_export_highlights(match_id: str, req: ExportHighlightsRequest) -> JobStatus:
+        """Build a short best-rallies reel (16:9 or 9:16 vertical) with optional TV scorebug."""
+        from tt_data.pipeline import broadcast
+
+        video = ready_match_video(match_id)
+        match = get_match_or_404(match_id)
+        rep = report_of(match_id)
+        try:
+            ranked = broadcast.rank_best_rallies(rep, top_n=req.top_n, only_won=req.only_won)
+            if not ranked:
+                raise ValueError("No hay jugadas válidas para exportar")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+        dest = store.match_dir(match_id) / "highlights.mp4"
+        tmp_root = settings.data_dir / "tmp_reels"
+        filename = broadcast.highlights_filename(match.name, vertical=req.vertical)
+        player_name = req.player_name.strip() or "Tú"
+        rival_name = req.rival_name.strip() or "Rival"
+
+        def work(progress: ProgressCallback) -> dict:
+            def check_cancelled() -> None:
+                if stopping.is_set() or not store.get_match(match_id):
+                    raise RuntimeError("Exportación cancelada")
+
+            meta = broadcast.build_highlights_video(
+                video,
+                rep,
+                dest,
+                top_n=req.top_n,
+                only_won=req.only_won,
+                player_name=player_name,
+                rival_name=rival_name,
+                show_score=req.show_score,
+                vertical=req.vertical,
+                progress=progress,
+                check_cancelled=check_cancelled,
+                tmp_root=tmp_root,
+            )
+            return meta | dict(filename=filename)
+
+        with export_lock:
+            existing_id = export_jobs.get((match_id, "highlights"))
+            existing = exports.get(existing_id) if existing_id else None
+            if existing and existing.status in ("queued", "running"):
+                return existing
+            dest.unlink(missing_ok=True)
+            job = exports.submit("highlights", work, "En cola para crear el reel")
+            export_jobs[(match_id, "highlights")] = job.job_id
+            return job
+
+    @app.get("/api/matches/{match_id}/highlights/status")
+    def export_highlights_status(match_id: str) -> dict:
+        from tt_data.pipeline import broadcast
+
+        match = get_match_or_404(match_id)
+        dest = store.match_dir(match_id) / "highlights.mp4"
+        with export_lock:
+            job_id = export_jobs.get((match_id, "highlights"))
+            job = exports.get(job_id) if job_id else None
+        ready = dest.is_file()
+        filename = None
+        if ready:
+            vertical = bool(job and job.result and job.result.get("vertical"))
+            filename = broadcast.highlights_filename(match.name, vertical=vertical)
+        return dict(
+            job=job.model_dump() if job else None,
+            ready=ready,
+            filename=filename,
+            size_bytes=dest.stat().st_size if ready else None,
+        )
+
+    @app.get("/api/matches/{match_id}/highlights/download")
+    def download_export_highlights(match_id: str) -> FileResponse:
+        from tt_data.pipeline import broadcast
+
+        match = get_match_or_404(match_id)
+        dest = store.match_dir(match_id) / "highlights.mp4"
+        if not dest.is_file():
+            raise HTTPException(404, "Todavía no se ha generado el reel de mejores jugadas")
+        with export_lock:
+            job_id = export_jobs.get((match_id, "highlights"))
+            job = exports.get(job_id) if job_id else None
+        vertical = bool(job and job.result and job.result.get("vertical"))
+        return FileResponse(
+            dest,
+            media_type="video/mp4",
+            filename=broadcast.highlights_filename(match.name, vertical=vertical),
         )
 
     @app.get("/api/matches/{match_id}/frame")

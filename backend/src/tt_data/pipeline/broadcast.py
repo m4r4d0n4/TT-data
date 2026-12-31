@@ -48,6 +48,7 @@ class ScoreState:
 
 @dataclass(frozen=True)
 class ExportClip:
+    rally_index: int
     start: float
     end: float
     change_at: float
@@ -100,16 +101,20 @@ def timeline_of(
     show_score: bool = True,
 ) -> list[ExportClip]:
     """Build chronological rally clips with pre-rally and post-rally live TV score states."""
-    rallies = [r for r in (report.get("rallies") or []) if r.get("winner") != "none"]
-    if not rallies:
+    indexed = [
+        (orig_i, r)
+        for orig_i, r in enumerate(report.get("rallies") or [])
+        if r.get("winner") != "none"
+    ]
+    if not indexed:
         raise ValueError("No hay jugadas válidas para exportar")
 
-    has_winners = any(r.get("winner") in ("me", "rival") for r in rallies)
+    has_winners = any(r.get("winner") in ("me", "rival") for _, r in indexed)
     use_score = bool(show_score and has_winners)
     games: list[list[int]] = list(report.get("games") or [])
 
     # Sort chronologically just in case.
-    ordered = sorted(rallies, key=lambda r: float(r["start"]))
+    ordered = sorted(indexed, key=lambda item: float(item[1]["start"]))
     sets_me = 0
     sets_rival = 0
     pts_me = 0
@@ -118,7 +123,7 @@ def timeline_of(
     set_idx = 0
 
     clips: list[ExportClip] = []
-    for idx, r in enumerate(ordered):
+    for idx, (orig_i, r) in enumerate(ordered):
         pre_state: ScoreState | None = None
         post_state: ScoreState | None = None
         if use_score:
@@ -153,7 +158,7 @@ def timeline_of(
                 pts_rival += 1
 
             # Check if this rally ends the set (next rally starts a new set, or final set won).
-            next_set = ordered[idx + 1].get("set") if idx + 1 < len(ordered) else None
+            next_set = ordered[idx + 1][1].get("set") if idx + 1 < len(ordered) else None
             set_ended = (
                 (next_set is not None and cur_set is not None and next_set != cur_set)
                 or (idx + 1 == len(ordered) and _is_set_finished(pts_me, pts_rival))
@@ -176,7 +181,7 @@ def timeline_of(
         if duration > 0:
             raw_end = min(raw_end, duration)
         if idx + 1 < len(ordered):
-            next_start = max(0.0, float(ordered[idx + 1]["start"]) - PRE_PAD_SEC)
+            next_start = max(0.0, float(ordered[idx + 1][1]["start"]) - PRE_PAD_SEC)
             raw_end = min(raw_end, next_start)
         if raw_end - raw_start < MIN_CLIP_SEC:
             continue
@@ -185,6 +190,7 @@ def timeline_of(
         change_at = max(0.05, min(clip_len - 0.12, float(r["end"]) - raw_start + SCORE_DELAY_SEC))
         clips.append(
             ExportClip(
+                rally_index=orig_i,
                 start=raw_start,
                 end=raw_end,
                 change_at=change_at,
@@ -199,6 +205,76 @@ def timeline_of(
     if total_sec > MAX_EXPORT_SEC:
         raise ValueError("El vídeo editado supera los 30 minutos de juego")
     return clips
+
+
+def rank_best_rallies(
+    report: dict,
+    *,
+    top_n: int = 8,
+    only_won: bool = True,
+) -> list[dict]:
+    """Rank the most exciting rallies of a match using length, pace, topspins and clutch score."""
+    rallies = report.get("rallies") or []
+    clips = timeline_of(report, duration=0.0, show_score=True)
+    by_rally: dict[int, list[dict]] = {}
+    for s in report.get("shots") or ():
+        by_rally.setdefault(int(s["rally"]), []).append(s)
+
+    has_my_wins = any(rallies[c.rally_index].get("winner") == "me" for c in clips)
+    use_only_won = bool(only_won and has_my_wins)
+
+    scored: list[dict] = []
+    for clip in clips:
+        r = rallies[clip.rally_index]
+        winner = r.get("winner")
+        if use_only_won and winner != "me":
+            continue
+        seq = by_rally.get(clip.rally_index, [])
+        strokes = max(int(r.get("strokes") or 0), len(seq))
+        rally_dur = max(0.0, float(r["end"]) - float(r["start"]))
+
+        score = min(18, strokes) * 2.2 + min(12.0, rally_dur) * 0.6
+        if strokes <= 2:
+            score -= 4.0
+
+        top_count = sum(1 for s in seq if s.get("spin") == "top")
+        max_speed = max((int(s["speed"]) for s in seq if s.get("speed")), default=0)
+        score += min(5, top_count) * 1.1
+        if max_speed > 35:
+            score += min(4.0, (max_speed - 35.0) / 18.0)
+
+        if winner == "me" and strokes >= 3:
+            last_mine = next((s for s in reversed(seq) if s.get("mine")), None)
+            if last_mine and last_mine.get("ends") == "in":
+                score += 1.5
+
+        if clip.pre is not None:
+            pts_hi = max(clip.pre.pts_me, clip.pre.pts_rival)
+            if pts_hi >= 9 and abs(clip.pre.pts_me - clip.pre.pts_rival) <= 2:
+                score += 2.5
+            if (clip.pre.set_num or 0) >= 5 or (clip.pre.sets_me >= 2 and clip.pre.sets_rival >= 2):
+                score += 1.5
+
+        scored.append(
+            dict(
+                rally=clip.rally_index,
+                start=r["start"],
+                serve=r["serve"],
+                end=r["end"],
+                duration_sec=round(clip.end - clip.start, 1),
+                strokes=strokes,
+                max_speed=max_speed or None,
+                topspins=top_count,
+                set=r.get("set"),
+                winner=winner,
+                score=round(score, 2),
+            )
+        )
+
+    scored.sort(
+        key=lambda item: (item["score"], item["strokes"], item["duration_sec"]), reverse=True
+    )
+    return scored[: max(1, int(top_n))]
 
 
 def render_scorebug(
@@ -394,33 +470,46 @@ def _run_ffmpeg(cmd: list[str], timeout_sec: float) -> None:
         raise RuntimeError("No se pudo generar el vídeo")
 
 
-def build_match_video(
+def _render_clips(
     source: Path,
-    report: dict,
+    clips: list[ExportClip],
     dest: Path,
     *,
+    width: int,
+    height: int,
+    has_audio: bool,
     player_name: str = "Tú",
     rival_name: str = "Rival",
-    show_score: bool = True,
+    vertical: bool = False,
     progress: Callable[[float, str], None] | None = None,
     check_cancelled: Callable[[], None] | None = None,
     timeout_sec: float = 600.0,
     tmp_root: Path | None = None,
 ) -> dict:
-    """Cut all real points of a match and composite a live TV scorebug into a shareable MP4."""
-    _, height, duration, has_audio = _probe_video(source)
-    clips = timeline_of(report, duration, show_score=show_score)
+    """Encode, composite optional scorebug & vertical 9:16 canvas, and concat clips into MP4."""
     exe = ffmpeg_exe()
     dest.parent.mkdir(parents=True, exist_ok=True)
     work_root = tmp_root or dest.parent
     work_root.mkdir(parents=True, exist_ok=True)
     total_sec = sum(c.end - c.start for c in clips)
     deadline = time.monotonic() + max(timeout_sec, 90.0 + total_sec * 1.5)
-    margin = max(14, int(round(36 * min(2.0, max(0.55, height / 1080.0)))))
+    bug_video_h = 1080 if vertical else height
+    margin = max(14, int(round(36 * min(2.0, max(0.55, bug_video_h / 1080.0)))))
+
+    # For 9:16 Reels/Shorts (1080x1920): full sharp court centered over dark blurred backdrop,
+    # with the TV scorebug centered neatly underneath the court so nothing covers the players.
+    fg_h = min(1920, max(2, int(round(1080 * height / max(1, width))) // 2 * 2))
+    vert_prefix = (
+        f"[0:v]split[bg][fg];"
+        f"[bg]scale=1080:1920:force_original_aspect_ratio=increase,"
+        f"crop=1080:1920,boxblur=22:3,eq=brightness=-0.12[b];"
+        f"[fg]scale=1080:{fg_h}[f];"
+        f"[b][f]overlay=(W-w)/2:(H-h)/2[base]"
+    )
+    vert_bug_y = min(1920 - 160, (1920 + fg_h) // 2 + 36)
 
     with tempfile.TemporaryDirectory(prefix="tt-export-", dir=work_root) as tmp_str:
         tmp = Path(tmp_str)
-        # Render and cache unique scorebug PNG states once.
         png_cache: dict[ScoreState, Path] = {}
 
         def png_for(state: ScoreState) -> Path:
@@ -428,7 +517,9 @@ def build_match_video(
             if hit is not None:
                 return hit
             out = tmp / f"bug_{len(png_cache):03d}.png"
-            render_scorebug(state, player_name, rival_name, video_height=height).save(out, "PNG")
+            render_scorebug(state, player_name, rival_name, video_height=bug_video_h).save(
+                out, "PNG"
+            )
             png_cache[state] = out
             return out
 
@@ -439,7 +530,7 @@ def build_match_video(
                 check_cancelled()
             remaining = deadline - time.monotonic()
             if remaining <= 1.0:
-                raise RuntimeError("ffmpeg timed out while exporting match video")
+                raise RuntimeError("No se pudo generar el vídeo")
             if progress:
                 progress(
                     idx / (total_clips + 1),
@@ -459,33 +550,37 @@ def build_match_video(
                 "-i",
                 str(source),
             ]
-            if clip.pre is not None and clip.post is not None:
+            has_bug = clip.pre is not None and clip.post is not None
+            base_in = "[base]" if vertical else "[0:v]"
+            overlay_pos = f"x=(W-w)/2:y={vert_bug_y}" if vertical else f"x={margin}:y=H-h-{margin}"
+
+            if has_bug:
+                assert clip.pre is not None and clip.post is not None
                 pre_png = png_for(clip.pre)
                 if clip.pre == clip.post:
-                    cmd += [
-                        "-i",
-                        str(pre_png),
-                        "-filter_complex",
-                        f"[0:v][1:v]overlay=x={margin}:y=H-h-{margin}[v]",
-                        "-map",
-                        "[v]",
-                    ]
+                    fc = f"{vert_prefix};" if vertical else ""
+                    fc += f"{base_in}[1:v]overlay={overlay_pos}[v]"
+                    cmd += ["-i", str(pre_png), "-filter_complex", fc, "-map", "[v]"]
                 else:
                     post_png = png_for(clip.post)
                     t_chg = f"{clip.change_at:.3f}"
+                    fc = f"{vert_prefix};" if vertical else ""
+                    fc += (
+                        f"{base_in}[1:v]overlay={overlay_pos}:enable='lt(t,{t_chg})'[v1];"
+                        f"[v1][2:v]overlay={overlay_pos}:enable='gte(t,{t_chg})'[v]"
+                    )
                     cmd += [
                         "-i",
                         str(pre_png),
                         "-i",
                         str(post_png),
                         "-filter_complex",
-                        (
-                            f"[0:v][1:v]overlay=x={margin}:y=H-h-{margin}:enable='lt(t,{t_chg})'[v1];"
-                            f"[v1][2:v]overlay=x={margin}:y=H-h-{margin}:enable='gte(t,{t_chg})'[v]"
-                        ),
+                        fc,
                         "-map",
                         "[v]",
                     ]
+            elif vertical:
+                cmd += ["-filter_complex", vert_prefix, "-map", "[base]"]
             else:
                 cmd += ["-map", "0:v:0"]
 
@@ -539,7 +634,7 @@ def build_match_video(
             )
             remaining = deadline - time.monotonic()
             if remaining <= 1.0:
-                raise RuntimeError("ffmpeg timed out while concatenating match video")
+                raise RuntimeError("No se pudo generar el vídeo")
             _run_ffmpeg(
                 [
                     exe,
@@ -567,10 +662,91 @@ def build_match_video(
         clips=len(clips),
         duration_sec=round(total_sec, 1),
         scored=any(c.pre is not None for c in clips),
+        vertical=vertical,
         size_bytes=dest.stat().st_size,
+    )
+
+
+def build_match_video(
+    source: Path,
+    report: dict,
+    dest: Path,
+    *,
+    player_name: str = "Tú",
+    rival_name: str = "Rival",
+    show_score: bool = True,
+    progress: Callable[[float, str], None] | None = None,
+    check_cancelled: Callable[[], None] | None = None,
+    timeout_sec: float = 600.0,
+    tmp_root: Path | None = None,
+) -> dict:
+    """Cut all real points of a match and composite a live TV scorebug into a shareable MP4."""
+    width, height, duration, has_audio = _probe_video(source)
+    clips = timeline_of(report, duration, show_score=show_score)
+    return _render_clips(
+        source,
+        clips,
+        dest,
+        width=width,
+        height=height,
+        has_audio=has_audio,
+        player_name=player_name,
+        rival_name=rival_name,
+        vertical=False,
+        progress=progress,
+        check_cancelled=check_cancelled,
+        timeout_sec=timeout_sec,
+        tmp_root=tmp_root,
+    )
+
+
+def build_highlights_video(
+    source: Path,
+    report: dict,
+    dest: Path,
+    *,
+    top_n: int = 8,
+    only_won: bool = True,
+    player_name: str = "Tú",
+    rival_name: str = "Rival",
+    show_score: bool = True,
+    vertical: bool = False,
+    progress: Callable[[float, str], None] | None = None,
+    check_cancelled: Callable[[], None] | None = None,
+    timeout_sec: float = 300.0,
+    tmp_root: Path | None = None,
+) -> dict:
+    """Build a short highlight reel of the best rallies (best-first hook) in 16:9 or 9:16."""
+    width, height, duration, has_audio = _probe_video(source)
+    all_clips = timeline_of(report, duration, show_score=show_score)
+    by_idx = {c.rally_index: c for c in all_clips}
+    ranked = rank_best_rallies(report, top_n=top_n, only_won=only_won)
+    chosen = [by_idx[item["rally"]] for item in ranked if item["rally"] in by_idx]
+    if not chosen:
+        raise ValueError("No hay jugadas válidas para exportar")
+    return _render_clips(
+        source,
+        chosen,
+        dest,
+        width=width,
+        height=height,
+        has_audio=has_audio,
+        player_name=player_name,
+        rival_name=rival_name,
+        vertical=vertical,
+        progress=progress,
+        check_cancelled=check_cancelled,
+        timeout_sec=timeout_sec,
+        tmp_root=tmp_root,
     )
 
 
 def export_filename(match_name: str) -> str:
     stem = safe_filename(match_name).removesuffix(".mp4")
     return f"{stem}-partido.mp4"
+
+
+def highlights_filename(match_name: str, vertical: bool = False) -> str:
+    stem = safe_filename(match_name).removesuffix(".mp4")
+    suffix = "reel" if vertical else "mejores-jugadas"
+    return f"{stem}-{suffix}.mp4"
