@@ -7,6 +7,7 @@ import { BallMap, Misses } from "./Shots";
 import { Highlights } from "./Highlights";
 import { Opening } from "./Opening";
 import { ExportMatch } from "./ExportMatch";
+import { SpinResponse } from "./SpinResponse";
 
 const phases = [["start","Saque y resto"],["early","3.º y 4.º golpe"],["long","5 golpes o más"]] as const;
 const FEW = 10;
@@ -232,6 +233,7 @@ export function Report({id, video, detail}: { id: string; video: RefObject<HTMLM
         {noLength > 0 && ` En ${noLength} no se sabe cuánto dura.`}</p>
     </>}
     {!detail && (report.shots ? <>
+      <SpinResponse report={report} play={open}/>
       <BallMap report={report} shots={report.shots} play={open}/>
       <Misses report={report} shots={report.shots} play={open}/>
     </> : <>

@@ -145,22 +145,25 @@ export function Misses({report, shots, play}: { report: MatchReport; shots: Shot
     <h3>Qué bolas fallas más</h3>
     {worst && <p>La que más te cuesta: <strong>{rows[worst.r]} {columns[worst.c]}</strong>.{" "}
       Fallas {worst.missed.length} de {worst.all}.</p>}
-    <Court hitter="rival" label="Tu mitad de la mesa: qué parte fallas en cada zona">
-      {cells.map(({c, r, all, missed: bad}) => {
-        const share = all ? bad.length/all : 0, enough = all >= FEW;
-        const [fill, ink] = enough ? ramp[Math.min(4, Math.max(0, Math.floor(share/top*5-1e-9)))] : ["#f1f3f4","#626b75"];
-        const corners = cell(c, r).map(([x, d]): Spot => [x, -d]);
-        const [x, y] = project([(c+.5)*WIDTH/3, -(r+.5)*DEPTH/3]);
-        return <g key={`${c}-${r}`} className={bad.length ? "pick" : ""}
-          onClick={() => bad.length && show(`Fallos con bola ${rows[r]} ${columns[c]}`, bad)}>
-          <polygon points={area(corners)} fill={fill} stroke="#fff" strokeWidth="2"/>
-          <text x={x} y={y+2} textAnchor="middle" className="big" style={{fill: ink}}>
-            {enough ? percent(bad.length, all) : "–"}</text>
-          <text x={x} y={y+16} textAnchor="middle" style={{fill: ink}}>{`${bad.length} de ${all}`}</text>
-        </g>;
-      })}
-    </Court>
-    <p className="muted small">Según dónde bota la bola del rival en tu lado. Toca una zona para ver esos fallos.</p>
+    <details className="more">
+      <summary>Ver mapa de fallos por zona</summary>
+      <Court hitter="rival" label="Tu mitad de la mesa: qué parte fallas en cada zona">
+        {cells.map(({c, r, all, missed: bad}) => {
+          const share = all ? bad.length/all : 0, enough = all >= FEW;
+          const [fill, ink] = enough ? ramp[Math.min(4, Math.max(0, Math.floor(share/top*5-1e-9)))] : ["#f1f3f4","#626b75"];
+          const corners = cell(c, r).map(([x, d]): Spot => [x, -d]);
+          const [x, y] = project([(c+.5)*WIDTH/3, -(r+.5)*DEPTH/3]);
+          return <g key={`${c}-${r}`} className={bad.length ? "pick" : ""}
+            onClick={() => bad.length && show(`Fallos con bola ${rows[r]} ${columns[c]}`, bad)}>
+            <polygon points={area(corners)} fill={fill} stroke="#fff" strokeWidth="2"/>
+            <text x={x} y={y+2} textAnchor="middle" className="big" style={{fill: ink}}>
+              {enough ? percent(bad.length, all) : "–"}</text>
+            <text x={x} y={y+16} textAnchor="middle" style={{fill: ink}}>{`${bad.length} de ${all}`}</text>
+          </g>;
+        })}
+      </Court>
+      <p className="muted small">Según dónde bota la bola del rival en tu lado. Toca una zona para ver esos fallos.</p>
+    </details>
     <h4>Cómo los pierdes</h4>
     {([["net","A la red"],["out","Fuera"],["none","No la devuelves"]] as const).map(([how, name]) => {
       const list = missed.filter(f => f.how === how);
