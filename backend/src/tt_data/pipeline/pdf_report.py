@@ -13,6 +13,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from tt_data.pipeline import insights
 from tt_data.pipeline import report as report_mod
 from tt_data.pipeline.calibration import TABLE_LENGTH_CM, TABLE_WIDTH_CM
 from tt_data.pipeline.reel import safe_filename
@@ -1027,6 +1028,242 @@ def _draw_miss_heatmap_court(
                 )
 
 
+SLATE_PUSH = (100, 116, 139)  # muted slate for push/chop responses
+
+
+def _spin_note_text(note: dict, lang: str) -> str | None:
+    es = lang == "es"
+    nid = str(note.get("id") or "")
+    if nid in ("back_lift_wins", "back_lift_risky"):
+        lw, ls, lp = note["lift_won"], note["lift_scored"], note["lift_pct"]
+        pw, ps, pp = note["push_won"], note["push_scored"], note["push_pct"]
+        tail_es = "abre antes." if nid == "back_lift_wins" else "afina la apertura."
+        tail_en = "open earlier." if nid == "back_lift_wins" else "sharpen opening."
+        if es:
+            return (
+                f"Al levantar cortada ganas {lp}% ({lw}/{ls}) "
+                f"vs {pp}% cortando ({pw}/{ps}): {tail_es}"
+            )
+        return f"Lifting backspin wins {lp}% ({lw}/{ls}) vs {pp}% pushing ({pw}/{ps}): {tail_en}"
+    if nid == "back_conservative":
+        return (
+            f"Ante cortada sueles seguir cortando ({note['push_pct']}%, {note['push_n']} veces) "
+            f"y abres solo {note['lift_n']}."
+            if es
+            else f"Against backspin you mostly push back ({note['push_pct']}%, {note['push_n']}×) "
+            f"and open only {note['lift_n']}×."
+        )
+    if nid == "back_aggressive":
+        return (
+            f"Buscas abrir a menudo ante cortada ({note['lift_pct']}%, {note['lift_n']} veces)."
+            if es
+            else f"You open up often against backspin ({note['lift_pct']}%, {note['lift_n']}×)."
+        )
+    if nid == "back_miss_net":
+        return (
+            f"Tus fallos ante cortada van sobre todo a la red ({note['net']} de {note['total']}): "
+            "eleva un poco más la bola."
+            if es
+            else f"Most backspin misses hit the net ({note['net']}/{note['total']}): "
+            "lift a bit higher."
+        )
+    if nid == "back_miss_out":
+        return (
+            f"Tus fallos ante cortada se van fuera ({note['out']} de {note['total']}): "
+            "cierra un poco el ángulo de pala."
+            if es
+            else f"Most backspin misses go long/out ({note['out']}/{note['total']}): "
+            "close your blade."
+        )
+    if nid == "top_solid":
+        return (
+            f"Ante liftada respondes muy sólido bloqueando o contragolpeando: "
+            f"{note['won']}/{note['scored']} pts ({note['pct']}%)."
+            if es
+            else f"Solid vs topspin when blocking/countering: "
+            f"{note['won']}/{note['scored']} pts ({note['pct']}%)."
+        )
+    if nid == "top_miss_high":
+        return (
+            f"Te cuesta controlar la liftada: fallas {note['miss']} de {note['total']} "
+            f"({note['miss_pct']}%)."
+            if es
+            else f"Tough to control topspin: {note['miss']} of {note['total']} missed "
+            f"({note['miss_pct']}%)."
+        )
+    return None
+
+
+def _draw_spin_response_panel(
+    draw: ImageDraw.ImageDraw,
+    x0: int,
+    y0: int,
+    w: int,
+    h: int,
+    sr: dict,
+    lang: str,
+) -> None:
+    """Draw the backspin/topspin response breakdown + tactical reading on Page 2."""
+    es = lang == "es"
+    f_card_t = _font(18, bold=True)
+    f_count = _font(15)
+    f_row_b = _font(16, bold=True)
+    f_row = _font(15)
+    f_note = _font(15)
+    y = y0
+    y_max = y0 + h
+
+    groups_cfg = [
+        (
+            "Ante bola cortada" if es else "Against backspin",
+            sr.get("vs_back") or {},
+            True,
+        ),
+        (
+            "Ante bola liftada" if es else "Against topspin",
+            sr.get("vs_top") or {},
+            False,
+        ),
+    ]
+    for gtitle, grp, is_back in groups_cfg:
+        gn = int(grp.get("n") or 0)
+        if gn < 5:
+            continue
+        top_b = grp.get("top") or {}
+        back_b = grp.get("back") or {}
+        miss_b = grp.get("miss") or {}
+        n_top = int(top_b.get("n") or 0)
+        n_back = int(back_b.get("n") or 0)
+        n_miss = int(miss_b.get("n") or 0)
+        denom = n_top + n_back + n_miss or gn
+
+        card_h = 192
+        if y + card_h > y_max:
+            break
+        draw.rounded_rectangle((x0, y, x0 + w, y + card_h), radius=12, fill=PANEL)
+        draw.text((x0 + 16, y + 14), gtitle, fill=INK, font=f_card_t)
+        cnt_t = f"{gn} bolas" if es else f"{gn} balls"
+        draw.text(
+            (x0 + w - 16 - draw.textlength(cnt_t, font=f_count), y + 17),
+            cnt_t,
+            fill=MUTED,
+            font=f_count,
+        )
+
+        # 3-segment proportional bar
+        bx0, bx1, by0, bh = x0 + 16, x0 + w - 16, y + 46, 13
+        bw = bx1 - bx0
+        draw.rounded_rectangle((bx0, by0, bx1, by0 + bh), radius=6, fill=BORDER)
+        segs = [(n_top, ME), (n_back, SLATE_PUSH), (n_miss, RIVAL)]
+        active = [(v, c) for v, c in segs if v > 0]
+        gap = 4
+        avail = bw - gap * max(0, len(active) - 1)
+        cx = bx0
+        for idx_s, (sv, scol) in enumerate(active):
+            sw = (bx1 - cx) if idx_s == len(active) - 1 else max(8, int(round(avail * sv / denom)))
+            draw.rounded_rectangle((cx, by0, min(bx1, cx + sw), by0 + bh), radius=5, fill=scol)
+            cx += sw + gap
+
+        # 3 crisp rows
+        push_w = (
+            int(grp.get("pure_back_won") or 0)
+            if is_back
+            else int(back_b.get("rallies_won") or 0)
+        )
+        push_s = (
+            int(grp.get("pure_back_scored") or 0)
+            if is_back
+            else int(back_b.get("rallies_scored") or 0)
+        )
+        top_w = int(top_b.get("rallies_won") or 0)
+        top_s = int(top_b.get("rallies_scored") or 0)
+        fh = int((top_b.get("by_kind") or {}).get("forehand") or 0)
+        bh_k = int((top_b.get("by_kind") or {}).get("backhand") or 0)
+
+        top_lbl = ("La levantas" if es else "You lift") if is_back else (
+            "Bloqueo / topspin" if es else "Block / topspin"
+        )
+        back_lbl = ("La cortas de nuevo" if es else "You push back") if is_back else (
+            "La cortas" if es else "You chop / push"
+        )
+        miss_lbl = "La fallas" if es else "Missed"
+
+        top_right = (
+            f"{'ganas' if es else 'win'} {top_w}/{top_s} ({_pct(top_w, top_s)})"
+            if top_s >= 3
+            else ""
+        )
+        if is_back and fh + bh_k > 0:
+            k_tag = f"{'Der' if es else 'FH'} {fh} · {'Rev' if es else 'BH'} {bh_k}"
+            top_right = f"{top_right} · {k_tag}" if top_right else k_tag
+        back_right = (
+            f"{'ganas' if es else 'win'} {push_w}/{push_s} ({_pct(push_w, push_s)})"
+            if push_s >= 3
+            else ""
+        )
+        m_parts = []
+        if int(miss_b.get("net") or 0) > 0:
+            m_parts.append(f"{miss_b['net']} {'red' if es else 'net'}")
+        if int(miss_b.get("out") or 0) > 0:
+            m_parts.append(f"{miss_b['out']} {'fuera' if es else 'out'}")
+        if int(miss_b.get("no_touch") or 0) > 0:
+            m_parts.append(f"{miss_b['no_touch']} {'s/t' if es else 'n/t'}")
+        miss_right = " · ".join(m_parts)
+
+        rows_info = [
+            (ME, top_lbl, f"{n_top} ({_pct(n_top, denom)})", top_right),
+            (SLATE_PUSH, back_lbl, f"{n_back} ({_pct(n_back, denom)})", back_right),
+            (RIVAL, miss_lbl, f"{n_miss} ({_pct(n_miss, denom)})", miss_right),
+        ]
+        ry = y + 74
+        for dot_c, lbl_t, cnt_val, right_t in rows_info:
+            draw.ellipse((x0 + 18, ry + 5, x0 + 28, ry + 15), fill=dot_c)
+            draw.text((x0 + 36, ry), lbl_t, fill=INK, font=f_row_b)
+            lw = int(draw.textlength(lbl_t, font=f_row_b))
+            draw.text((x0 + 44 + lw, ry + 1), cnt_val, fill=MUTED, font=f_row)
+            if right_t:
+                rw = draw.textlength(right_t, font=f_row)
+                draw.text((x0 + w - 16 - rw, ry + 1), right_t, fill=MUTED, font=f_row)
+            ry += 36
+
+        y += card_h + 14
+
+    notes = [
+        txt
+        for txt in (_spin_note_text(n, lang) for n in (sr.get("notes") or []))
+        if txt
+    ][:2]
+    if notes and y + 66 <= y_max:
+        avail_h = y_max - y
+        wrapped_all: list[str] = []
+        for idx_n, nt in enumerate(notes):
+            max_l = 2 if len(notes) > 1 else 3
+            lines = _wrap(draw, f"• {nt}", f_note, w - 34, max_lines=max_l)
+            wrapped_all.extend(lines)
+            if idx_n == 0 and len(notes) > 1:
+                wrapped_all.append("")
+        if wrapped_all and wrapped_all[-1] == "":
+            wrapped_all.pop()
+        line_h = 22
+        box_h = min(avail_h, 48 + len(wrapped_all) * line_h)
+        _draw_panel(draw, (x0, y, x0 + w, y + box_h), fill=TINT, accent_left=ACCENT)
+        draw.text(
+            (x0 + 18, y + 12),
+            "Lectura táctica" if es else "Tactical reading",
+            fill=ACCENT,
+            font=_font(16, bold=True),
+        )
+        ly = y + 38
+        for ln in wrapped_all:
+            if ly + line_h > y + box_h - 6:
+                break
+            if ln:
+                draw.text((x0 + 18, ly), ln, fill=INK, font=f_note)
+                ly += line_h
+            else:
+                ly += 8
+
+
 def _render_page_2(
     rep: dict,
     *,
@@ -1049,8 +1286,21 @@ def _render_page_2(
     f_sub = _font(17)
 
     shots = list(rep.get("shots") or [])
+    rallies_all = list(rep.get("rallies") or [])
+    spin_resp = rep.get("spin_response")
+    if spin_resp is None and shots:
+        spin_resp = insights.spin_response_of(rallies_all, shots)
+    has_spin_panel = bool(
+        spin_resp
+        and (
+            int((spin_resp.get("vs_back") or {}).get("n") or 0) >= 5
+            or int((spin_resp.get("vs_top") or {}).get("n") or 0) >= 5
+        )
+    )
+
     court_w = (PAGE_W - 2 * MARGIN - 36) // 2
     court_h = 540
+    right_x = MARGIN + court_w + 36
 
     draw.text(
         (MARGIN, y),
@@ -1059,15 +1309,24 @@ def _render_page_2(
         font=f_h4,
     )
     draw.text(
-        (MARGIN + court_w + 36, y),
-        "BOLAS DEL RIVAL QUE FALLAS" if es else "INCOMING BALLS YOU MISS",
+        (right_x, y),
+        (
+            "CÓMO RESPONDES AL EFECTO"
+            if es
+            else "HOW YOU ANSWER SPIN"
+        )
+        if has_spin_panel
+        else ("BOLAS DEL RIVAL QUE FALLAS" if es else "INCOMING BALLS YOU MISS"),
         fill=MUTED,
         font=f_h4,
     )
     y += 32
 
     _draw_2d_shot_court(draw, MARGIN, y, court_w, court_h, shots, lang)
-    _draw_miss_heatmap_court(draw, MARGIN + court_w + 36, y, court_w, court_h, shots, lang)
+    if has_spin_panel and spin_resp:
+        _draw_spin_response_panel(draw, right_x, y, court_w, court_h + 84, spin_resp, lang)
+    else:
+        _draw_miss_heatmap_court(draw, right_x, y, court_w, court_h, shots, lang)
 
     y += court_h + 18
     mine_shots = [s for s in shots if s.get("mine") and s.get("ends")]
@@ -1099,12 +1358,13 @@ def _render_page_2(
             font=f_flbl,
         )
 
-    leg_r = (
-        "Más oscuro = mayor tasa de fallo en esa zona."
-        if es
-        else "Darker = higher miss rate in that zone."
-    )
-    draw.text((MARGIN + court_w + 48, y + 22), leg_r, fill=MUTED, font=f_sub)
+    if not has_spin_panel:
+        leg_r = (
+            "Más oscuro = mayor tasa de fallo en esa zona."
+            if es
+            else "Darker = higher miss rate in that zone."
+        )
+        draw.text((right_x + 12, y + 22), leg_r, fill=MUTED, font=f_sub)
 
     y += 96
     draw.line((MARGIN, y, PAGE_W - MARGIN, y), fill=BORDER, width=1)
@@ -1115,7 +1375,7 @@ def _render_page_2(
     col_r_x = MARGIN + col_w + 56
     draw.line((MARGIN + col_w + 28, y, MARGIN + col_w + 28, PAGE_H - 96), fill=BORDER, width=1)
 
-    rallies = [r for r in (rep.get("rallies") or []) if r.get("winner") in ("me", "rival")]
+    rallies = [r for r in rallies_all if r.get("winner") in ("me", "rival")]
     phase_defs = (
         ("Saque y resto (1–2 golpes)" if es else "Serve & receive (1–2 shots)", "start"),
         ("3.º y 4.º golpe" if es else "3rd & 4th ball", "early"),
@@ -1182,34 +1442,53 @@ def _render_page_2(
         s_bad = len(sub) - s_in
         ry = _draw_duel_bar(draw, col_r_x, ry, col_w, slbl, s_in, s_bad, f_lbl, f_sub, lang)
 
-    rec_spin: dict[str, list[int]] = {"top": [0, 0], "back": [0, 0]}
+    # Bottom-right secondary block: how incoming rival balls are missed (net / out / no touch)
+    miss_net = miss_out = miss_none = 0
     for i, s in enumerate(shots):
-        if s.get("mine") or s.get("spin") not in rec_spin:
+        if s.get("mine") or s.get("ends") != "in":
             continue
-        sp = s["spin"]
         nxt = (
             shots[i + 1]
             if i + 1 < len(shots) and shots[i + 1].get("rally") == s.get("rally")
             else None
         )
-        missed = nxt is None or (nxt.get("mine") and nxt.get("ends") in ("net", "out"))
-        rec_spin[sp][1 if missed else 0] += 1
+        if nxt is None or not nxt.get("mine"):
+            if s.get("last"):
+                miss_none += 1
+        elif nxt.get("ends") == "net":
+            miss_net += 1
+        elif nxt.get("ends") == "out":
+            miss_out += 1
 
-    if (sum(rec_spin["top"]) + sum(rec_spin["back"])) > 0 and ry + 160 < PAGE_H - 90:
+    tot_missed = miss_net + miss_out + miss_none
+    if tot_missed > 0 and ry + 180 < PAGE_H - 90:
         ry += 18
         draw.text(
             (col_r_x, ry),
-            "RESPUESTA ANTE EFECTO RIVAL" if es else "RETURN VS OPPONENT SPIN",
+            "CÓMO FALLAS LAS BOLAS DEL RIVAL" if es else "HOW YOU MISS OPPONENT BALLS",
             fill=MUTED,
             font=f_h4,
         )
         ry += 34
-        for splbl, spkey in (
-            ("Contra bola liftada" if es else "Vs topspin", "top"),
-            ("Contra bola cortada" if es else "Vs backspin", "back"),
+        for mlbl, mval in (
+            ("A la red" if es else "Into the net", miss_net),
+            ("Fuera" if es else "Out", miss_out),
+            ("Sin devolver" if es else "No return", miss_none),
         ):
-            ok_n, bad_n = rec_spin[spkey]
-            ry = _draw_duel_bar(draw, col_r_x, ry, col_w, splbl, ok_n, bad_n, f_lbl, f_sub, lang)
+            pct_t = f"{mval} de {tot_missed} ({_pct(mval, tot_missed)})" if es else (
+                f"{mval} of {tot_missed} ({_pct(mval, tot_missed)})"
+            )
+            draw.text((col_r_x, ry), mlbl, fill=INK, font=f_lbl)
+            pw = draw.textlength(pct_t, font=f_sub)
+            draw.text((col_r_x + col_w - pw, ry + 1), pct_t, fill=MUTED, font=f_sub)
+            by = ry + 30
+            draw.rounded_rectangle((col_r_x, by, col_r_x + col_w, by + 11), radius=5, fill=PANEL)
+            if mval > 0:
+                fill_w = max(10, int(col_w * mval / tot_missed))
+                draw.rounded_rectangle(
+                    (col_r_x, by, col_r_x + fill_w, by + 11), radius=5, fill=RIVAL
+                )
+            ry += 56
 
     _draw_footer(draw, 2, total_pages, lang)
     return img
