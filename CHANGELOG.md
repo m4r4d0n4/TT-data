@@ -4,6 +4,14 @@ All notable changes to **TT-data** are documented here. This project follows [Se
 - `0.X.0` — new user-facing features or major pipeline upgrades.
 - `0.X.Y` — bug fixes, performance tweaks, and small polish.
 
+## [0.4.0] — 2026-12-31
+
+### Added
+- **Standalone Full-3D Rally Clip Exporter (MP4, 16:9 & 9:16 vertical):** export any rally directly from the **3D** tab (`POST /api/matches/{id}/scenes/{rally}/export`) as a clean 100% 3D ball-only Hawk-Eye video featuring a floating circular `km/h` speed ring above the ball, **Cinematic** (clean 3/4 wide → close-up ball-follow over the net → pull-back), **Clean 3/4**, or **Follow ball** camera choreography, optional `0.55×` slow-motion, optional 3D players, and synced real rally audio.
+- **Instant Ball-Only 3D (`plan.json`) & «Ball only / With players» toggle:** ball-only 3D replays now open immediately once `story.json` finishes (even without the 3D body model installed or while bodies are still processing), with a 1-click toggle to show/hide 3D players once ready.
+- **Clean Hawk-Eye 3D aesthetic (Web Three.js & MP4 Reels):** replaces the flat teal floor with a deeply blurred, warm vignetted club-video backdrop, detailed matte-blue ITTF table with diagonal metal undercarriage & wheels, translucent fine net mesh with real front/back occlusion, soft Gaussian ball contact shadow on the tabletop, speed-colored gold→orange 3D trajectory ribbons, last 2 subtle ghost arcs, last 4 cyan bounce markers with expanding perspective ripples, and new **Clean 3/4** & **Follow ball** camera views.
+- **Sleek studio rim-lit 3D player models:** upgrades 3D player silhouettes in both Three.js and MP4 Bullet-Time zooms to satin graphite bodies with emerald/coral team jerseys, Fresnel contour rim lighting, and grounded foot shadows (`style_3d="players"` by default on Bullet-Time zooms, with a **Ball only** option and **Orbit / Follow** camera selector in *Export & share*).
+
 ## [0.3.0] — 2026-12-31
 
 ### Added
