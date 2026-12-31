@@ -4,6 +4,12 @@ All notable changes to **TT-data** are documented here. This project follows [Se
 - `0.X.0` — new user-facing features or major pipeline upgrades.
 - `0.X.Y` — bug fixes, performance tweaks, and small polish.
 
+## [0.2.1] — 2026-12-31
+
+### Added
+- **Hawk-Eye ball trail & bounce rings on exported MP4s:** optional glowing 3D-projected ball comet trail (with automatic fallback to WASB 2D detections) and expanding bounce impact rings on the table, enabled by default on Best Rallies Reels and optional on condensed full-match exports.
+- **Epic 3D Bullet-Time transition (`show_3d`):** on the climax strike of a highlight reel, seamlessly crossfades out of the exact real camera into the reconstructed 3D arena (full skinned players, rackets, blue table, net, and glowing 3D ball trajectory ribbon), sweeps through a 118° slow-motion camera orbit with a subtle synthesized audio bed, and morphs back into real footage with synced audio — rendered purely in NumPy + OpenCV with zero extra dependencies.
+
 ## [0.2.0] — 2026-12-31
 
 ### Added
