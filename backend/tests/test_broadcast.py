@@ -627,13 +627,13 @@ def test_scene3d_bullet_time_plan_render_and_export(tmp_path, monkeypatch):
     monkeypatch.setattr(scene3d, "load_bodies", lambda _: {"me": bm})
     args = (scenes_dir, [0], {0: (0.5, 4.5)}, {})
     clean = scene3d.pick_bullet_time_plan(*args, style="ball")
-    full = scene3d.pick_bullet_time_plan(*args, style="players", camera_mode="follow")
+    full = scene3d.pick_bullet_time_plan(*args, camera_mode="follow")
     assert clean.bodies is None and clean.style == "ball"
     assert full.bodies["me"] is bm and full.camera_mode == "follow"
     bg = scene3d.make_studio_backdrop(640, 360)
     pose = scene3d.orbit_camera_pose(sc["camera"], 0.5)
-    ball = scene3d.render_3d_frame(sc, clean.bodies, 1.7, *pose, 640, 360, bg)
-    players = scene3d.render_3d_frame(sc, full.bodies, 1.7, *pose, 640, 360, bg)
+    ball = scene3d.render_3d_frame(sc, clean.bodies, 1.7, *pose, 640, 360, bg, show_speed=True)
+    players = scene3d.render_3d_frame(sc, full.bodies, 1.7, *pose, 640, 360, bg, show_speed=True)
     assert np.any(ball != players)
     assert np.any(ball != bg)
 

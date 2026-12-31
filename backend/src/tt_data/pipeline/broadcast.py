@@ -1125,7 +1125,7 @@ def _select_bullet_plan(
     clips: list[ExportClip],
     report: dict,
     *,
-    style_3d: str = "ball",
+    style_3d: str = "players",
     camera_3d: str = "orbit",
 ) -> scene3d.BulletTimePlan | None:
     if scenes_dir is None or not scenes_dir.is_dir():
@@ -1159,7 +1159,7 @@ def build_match_video(
     show_score: bool = True,
     show_trail: bool = False,
     show_3d: bool = False,
-    style_3d: str = "ball",
+    style_3d: str = "players",
     camera_3d: str = "orbit",
     overlays: dict[int, overlay.RallyOverlay] | None = None,
     scenes_dir: Path | None = None,
@@ -1211,7 +1211,7 @@ def build_highlights_video(
     vertical: bool = False,
     show_trail: bool = False,
     show_3d: bool = False,
-    style_3d: str = "ball",
+    style_3d: str = "players",
     camera_3d: str = "orbit",
     overlays: dict[int, overlay.RallyOverlay] | None = None,
     scenes_dir: Path | None = None,
