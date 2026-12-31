@@ -128,7 +128,9 @@ def _sample_report() -> dict:
     )
 
 
-def test_build_match_pdf_produces_valid_2_page_pdf_and_anonymizes():
+def test_build_match_pdf_produces_valid_2_page_pdf_and_anonymizes(monkeypatch):
+    import re
+
     rep = _sample_report()
 
     pdf_es = pdf_report.build_match_pdf(
@@ -141,10 +143,18 @@ def test_build_match_pdf_produces_valid_2_page_pdf_and_anonymizes():
     )
     assert pdf_es.startswith(b"%PDF-")
     assert len(pdf_es) > 20_000
-    assert pdf_es.count(b"/Type /Page") >= 2
+    assert len(re.findall(rb"/Type\s*/Page\b", pdf_es)) == 2
     assert pdf_report.pdf_filename("Jornada 7 (2026-12-30)") == "jornada-7-informe.pdf"
 
-    # Anonymized EN PDF must strip player/match identifiers from PDF metadata and filename
+    # Spy on _render_page_1 to confirm anonymized strings are passed before rasterization
+    seen_args: dict = {}
+    orig_p1 = pdf_report._render_page_1
+
+    def spy_p1(*args, **kwargs):
+        seen_args.update(kwargs)
+        return orig_p1(*args, **kwargs)
+
+    monkeypatch.setattr(pdf_report, "_render_page_1", spy_p1)
     pdf_anon = pdf_report.build_match_pdf(
         rep,
         match_name="SecretoClub · Juan vs Pedro",
@@ -154,6 +164,9 @@ def test_build_match_pdf_produces_valid_2_page_pdf_and_anonymizes():
         lang="en",
     )
     assert pdf_anon.startswith(b"%PDF-")
+    assert seen_args["title"] == "Analyzed match"
+    assert seen_args["player_name"] == "Player A"
+    assert seen_args["rival_name"] == "Player B"
     assert b"SecretoClub" not in pdf_anon
     assert b"Juan" not in pdf_anon
     assert b"Pedro" not in pdf_anon
