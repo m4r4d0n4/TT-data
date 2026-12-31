@@ -404,3 +404,86 @@ def test_build_highlights_with_trail_16x9_and_9x16(tmp_path):
         v = container.streams.video[0].codec_context
         assert (v.width, v.height) == (1080, 1920)
         assert len(container.streams.audio) == 1
+
+
+def test_overlay_3d_story_projection_skips_wrong_segments_and_behind_camera():
+    from tt_data.pipeline import overlay
+
+    # Simple pinhole camera looking along +Z from (0, 0, -400), focal=600, centre=(320, 180)
+    cam_desc = dict(
+        rotation=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation=[0.0, 0.0, 400.0],
+        focal=600.0,
+        centre=[320.0, 180.0],
+        bend=0.0,
+    )
+    tale = dict(
+        cost=1.0,
+        nodes=[
+            dict(
+                kind="hit",
+                event="hit",
+                side="near",
+                guessed=False,
+                stand=None,
+                at=[-60.0, -20.0, 0.0],
+                time=1.0,
+            ),
+            dict(
+                kind="bounce",
+                event="bounce",
+                side="far",
+                guessed=False,
+                stand=None,
+                at=[40.0, 10.0, 0.0],
+                time=1.5,
+            ),
+            # Segment 1->2 marked "wrong"
+            dict(
+                kind="hit",
+                event="hit",
+                side="far",
+                guessed=False,
+                stand=None,
+                at=[90.0, 30.0, 0.0],
+                time=2.0,
+            ),
+            # Bounce placed behind camera (cam_z = -500 + 400 = -100 <= 5.0) must be filtered out
+            dict(
+                kind="bounce",
+                event="bounce",
+                side="near",
+                guessed=False,
+                stand=None,
+                at=[0.0, 0.0, -500.0],
+                time=2.5,
+            ),
+        ],
+        pushes=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        checks=["seen", "wrong", "seen"],
+        seen=[],
+        errors=[],
+    )
+    told = dict(camera=cam_desc, rallies=[dict(far=tale)])
+    rep = dict(
+        rallies=[dict(start=0.9, serve=1.0, end=2.6, set=1, winner="me", serving=True)],
+        shots=[dict(rally=0, time=1.0, mine=True, speed=72, spin="top")],
+    )
+    ovs = overlay.build_rally_overlays(rep, told=told, sides=["near"], width=640, height=360)
+    ov = ovs[0]
+
+    # Segment 0 (1.0..1.5) and segment 2 (2.0..2.5) kept; "wrong" segment (1.5..2.0) skipped.
+    assert ov.good_segments == ((1.0, 1.5), (2.0, 2.5))
+    # Only the in-front bounce at t=1.5 is kept; the behind-camera bounce at t=2.5 is dropped.
+    assert len(ov.bounces) == 1
+    assert ov.bounces[0][0] == pytest.approx(1.5)
+
+    # At t=1.55, trail + bounce impact ring both draw onto the frame.
+    frame = np.zeros((360, 640, 3), dtype=np.uint8)
+    overlay.draw_ball_trail(frame, ov, 1.55)
+    assert int(np.count_nonzero(frame)) > 150
+
+    # At t=1.95 (inside "wrong" segment, > TRAIL_SEC after 1.5), nothing should be drawn.
+    frame_wrong = np.zeros((360, 640, 3), dtype=np.uint8)
+    overlay.draw_ball_trail(frame_wrong, ov, 1.95)
+    assert int(np.count_nonzero(frame_wrong)) == 0

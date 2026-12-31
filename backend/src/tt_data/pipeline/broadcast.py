@@ -533,10 +533,16 @@ def _render_clip_with_overlay(
             "-i",
             "pipe:0",
         ]
+        container_start = (
+            float(container.start_time / av.time_base)
+            if container.start_time and container.start_time > 0
+            else 0.0
+        )
+        audio_ss = max(0.0, clip.start - container_start)
         if has_audio:
             cmd += [
                 "-ss",
-                f"{clip.start:.3f}",
+                f"{audio_ss:.3f}",
                 "-t",
                 f"{clip.end - clip.start:.3f}",
                 "-i",
