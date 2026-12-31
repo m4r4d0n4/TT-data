@@ -257,17 +257,233 @@ def _dedup_and_pick(candidates: list[dict], limit: int) -> list[dict]:
     return kept
 
 
+def spin_response_of(rallies: list[dict], shots: list[dict] | None) -> dict | None:
+    """How the player answers incoming backspin & topspin balls, plus tactical takeaways.
+
+    For every incoming opponent ball that landed in with a known spin (``"back"`` or ``"top"``),
+    classifies the player's immediate response into:
+    - ``top``: lifted / topspin / block-counter in
+    - ``back``: pushed / chopped back in
+    - ``miss``: net, out, or no touch on a terminal opponent winner
+    - ``other``: returned in, but outgoing spin was not estimated
+
+    Point win rates are computed on *unique* rallies so a long pushing rally counts once.
+    Returns ``None`` when there are fewer than 5 labeled incoming balls.
+    """
+    if not shots:
+        return None
+
+    def _empty_group() -> dict:
+        return dict(
+            n=0,
+            top=dict(n=0, rallies=[], by_kind=dict(forehand=0, backhand=0)),
+            back=dict(n=0, rallies=[], by_kind=dict(forehand=0, backhand=0)),
+            miss=dict(n=0, rallies=[], net=0, out=0, no_touch=0),
+            other=dict(n=0, rallies=[]),
+        )
+
+    groups = {"back": _empty_group(), "top": _empty_group()}
+    n_shots = len(shots)
+
+    for i, s in enumerate(shots):
+        if s.get("mine") or s.get("ends") != "in":
+            continue
+        inc = s.get("spin")
+        if inc not in groups:
+            continue
+        ri = s.get("rally")
+        if not isinstance(ri, int) or ri < 0 or ri >= len(rallies):
+            continue
+        nxt = shots[i + 1] if i + 1 < n_shots and shots[i + 1].get("rally") == ri else None
+        g = groups[inc]
+
+        if nxt is None or not nxt.get("mine"):
+            if s.get("last"):
+                g["n"] += 1
+                g["miss"]["n"] += 1
+                g["miss"]["no_touch"] += 1
+                g["miss"]["rallies"].append(ri)
+            continue
+
+        ends = nxt.get("ends")
+        if ends in ("net", "out"):
+            g["n"] += 1
+            g["miss"]["n"] += 1
+            g["miss"][ends] += 1
+            g["miss"]["rallies"].append(ri)
+        elif ends == "in":
+            g["n"] += 1
+            out_sp = nxt.get("spin")
+            kind = nxt.get("kind")
+            if out_sp in ("top", "back"):
+                b = g[out_sp]
+                b["n"] += 1
+                b["rallies"].append(ri)
+                if kind in ("forehand", "backhand"):
+                    b["by_kind"][kind] += 1
+            else:
+                g["other"]["n"] += 1
+                g["other"]["rallies"].append(ri)
+
+    if groups["back"]["n"] + groups["top"]["n"] < 5:
+        return None
+
+    def _rally_score(rally_ids: list[int]) -> tuple[list[int], int, int]:
+        uniq = _unique(rally_ids)
+        won = sum(1 for r_idx in uniq if rallies[r_idx].get("winner") == "me")
+        scored = sum(1 for r_idx in uniq if rallies[r_idx].get("winner") in ("me", "rival"))
+        return uniq, won, scored
+
+    def _finalize(g: dict) -> dict:
+        out: dict = {"n": g["n"]}
+        for key in ("top", "back", "miss", "other"):
+            raw = g[key]
+            uniq, won, scored = _rally_score(raw["rallies"])
+            packed = dict(
+                n=raw["n"],
+                rallies=uniq,
+                rallies_won=won,
+                rallies_scored=scored,
+            )
+            if "by_kind" in raw:
+                packed["by_kind"] = dict(raw["by_kind"])
+            if key == "miss":
+                packed["net"] = raw["net"]
+                packed["out"] = raw["out"]
+                packed["no_touch"] = raw["no_touch"]
+            out[key] = packed
+
+        # Pure-push rallies (no lift in the same rally) for fair win-rate comparison vs lifting.
+        top_set = set(out["top"]["rallies"])
+        pure_back = [r_idx for r_idx in out["back"]["rallies"] if r_idx not in top_set]
+        _, pb_won, pb_scored = _rally_score(pure_back)
+        out["pure_back_won"] = pb_won
+        out["pure_back_scored"] = pb_scored
+        return out
+
+    vs_back = _finalize(groups["back"])
+    vs_top = _finalize(groups["top"])
+
+    notes: list[dict] = []
+    # 1. Backspin opening vs pushing win-rate comparison (highest tactical signal)
+    b_top = vs_back["top"]
+    b_back = vs_back["back"]
+    b_miss = vs_back["miss"]
+    b_classified = b_top["n"] + b_back["n"]
+
+    if b_top["rallies_scored"] >= 5 and vs_back["pure_back_scored"] >= 5:
+        top_wr = b_top["rallies_won"] / b_top["rallies_scored"]
+        push_wr = vs_back["pure_back_won"] / vs_back["pure_back_scored"]
+        if top_wr - push_wr >= 0.08:
+            notes.append(
+                dict(
+                    id="back_lift_wins",
+                    lift_won=b_top["rallies_won"],
+                    lift_scored=b_top["rallies_scored"],
+                    lift_pct=round(100 * top_wr),
+                    push_won=vs_back["pure_back_won"],
+                    push_scored=vs_back["pure_back_scored"],
+                    push_pct=round(100 * push_wr),
+                )
+            )
+        elif push_wr - top_wr >= 0.08:
+            notes.append(
+                dict(
+                    id="back_lift_risky",
+                    lift_won=b_top["rallies_won"],
+                    lift_scored=b_top["rallies_scored"],
+                    lift_pct=round(100 * top_wr),
+                    push_won=vs_back["pure_back_won"],
+                    push_scored=vs_back["pure_back_scored"],
+                    push_pct=round(100 * push_wr),
+                )
+            )
+
+    # 2. Backspin style: mostly pushing vs aggressive opening
+    if vs_back["n"] >= 10 and b_classified >= 8:
+        push_share = b_back["n"] / b_classified
+        lift_share = b_top["n"] / b_classified
+        if push_share >= 0.72:
+            notes.append(
+                dict(
+                    id="back_conservative",
+                    push_n=b_back["n"],
+                    lift_n=b_top["n"],
+                    push_pct=round(100 * push_share),
+                    total=vs_back["n"],
+                )
+            )
+        elif lift_share >= 0.45:
+            notes.append(
+                dict(
+                    id="back_aggressive",
+                    lift_n=b_top["n"],
+                    push_n=b_back["n"],
+                    lift_pct=round(100 * lift_share),
+                    total=vs_back["n"],
+                )
+            )
+
+    # 3. Dominant miss direction vs backspin (net = not enough lift, out = blade too open)
+    if b_miss["n"] >= 5:
+        if b_miss["net"] / b_miss["n"] >= 0.55:
+            notes.append(dict(id="back_miss_net", net=b_miss["net"], total=b_miss["n"]))
+        elif b_miss["out"] / b_miss["n"] >= 0.55:
+            notes.append(dict(id="back_miss_out", out=b_miss["out"], total=b_miss["n"]))
+
+    # 4. Topspin response: solid blocking/countering or high miss rate
+    t_top = vs_top["top"]
+    t_miss = vs_top["miss"]
+    if vs_top["n"] >= 8:
+        if t_miss["n"] / vs_top["n"] >= 0.35 and t_miss["n"] >= 5:
+            notes.append(
+                dict(
+                    id="top_miss_high",
+                    miss=t_miss["n"],
+                    total=vs_top["n"],
+                    miss_pct=round(100 * t_miss["n"] / vs_top["n"]),
+                )
+            )
+        elif (
+            t_top["rallies_scored"] >= 5
+            and t_top["rallies_won"] / t_top["rallies_scored"] >= 0.65
+        ):
+            notes.append(
+                dict(
+                    id="top_solid",
+                    won=t_top["rallies_won"],
+                    scored=t_top["rallies_scored"],
+                    pct=round(100 * t_top["rallies_won"] / t_top["rallies_scored"]),
+                )
+            )
+
+    return dict(vs_back=vs_back, vs_top=vs_top, notes=notes[:3])
+
+
 def summarize(rallies: list[dict], shots: list[dict] | None) -> dict:
-    """Compute opening breakdown + top 0..3 match focus items + optional strength."""
+    """Compute opening breakdown + spin response + top 0..3 match focus items + strength."""
     opening = opening_of(rallies, shots)
+    spin_resp = spin_response_of(rallies, shots)
     played = [r for r in rallies if r.get("winner") != "none"]
     known = [
         (i, r) for i, r in enumerate(rallies) if r.get("winner") in ("me", "rival")
     ]
     if not played or len(known) < 0.70 * len(played):
-        return dict(opening=opening, focus=[], strength=None, focus_status="no_score")
+        return dict(
+            opening=opening,
+            spin_response=spin_resp,
+            focus=[],
+            strength=None,
+            focus_status="no_score",
+        )
     if len(known) < 10:
-        return dict(opening=opening, focus=[], strength=None, focus_status="few_points")
+        return dict(
+            opening=opening,
+            spin_response=spin_resp,
+            focus=[],
+            strength=None,
+            focus_status="few_points",
+        )
 
     small_sample = len(known) < 30
     max_items = 1 if small_sample else 3
@@ -628,4 +844,10 @@ def summarize(rallies: list[dict], shots: list[dict] | None) -> dict:
         else None
     )
     status = "ok" if focus else "balanced"
-    return dict(opening=opening, focus=focus, strength=strength, focus_status=status)
+    return dict(
+        opening=opening,
+        spin_response=spin_resp,
+        focus=focus,
+        strength=strength,
+        focus_status=status,
+    )
