@@ -28,6 +28,8 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
   const [showScore, setShowScore] = useState(hasWinners);
   const [showTrailReel, setShowTrailReel] = useState(true);
   const [showTrailFull, setShowTrailFull] = useState(false);
+  const [show3DReel, setShow3DReel] = useState(true);
+  const [show3DFull, setShow3DFull] = useState(false);
 
   // Best-rallies reel options
   const [topN, setTopN] = useState<5 | 8 | 12>(8);
@@ -138,6 +140,7 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
           rival_name: rivalName.trim() || translate("Rival"),
           show_score: hasWinners && showScore,
           show_trail: showTrailReel,
+          show_3d: show3DReel,
           top_n: topN,
           only_won: hasMyWins && onlyWon,
           vertical,
@@ -149,6 +152,7 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
           rival_name: rivalName.trim() || translate("Rival"),
           show_score: hasWinners && showScore,
           show_trail: showTrailFull,
+          show_3d: show3DFull,
         });
         setFullJob(created);
       }
@@ -331,7 +335,20 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
                 : setShowTrailFull(e.target.checked)
             }
           />{" "}
-          Incluir estela de bola, km/h y efecto
+          Incluir estela de bola
+        </label>
+        <label className="export-check">
+          <input
+            type="checkbox"
+            checked={mode === "highlights" ? show3DReel : show3DFull}
+            disabled={!!active || busy}
+            onChange={e =>
+              mode === "highlights"
+                ? setShow3DReel(e.target.checked)
+                : setShow3DFull(e.target.checked)
+            }
+          />{" "}
+          Incluir transición épica 3D (Bullet Time)
         </label>
         {!hasWinners && (
           <p className="muted small">
