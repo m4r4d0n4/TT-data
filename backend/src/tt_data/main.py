@@ -680,6 +680,35 @@ def create_app(
             background=BackgroundTask(shutil.rmtree, tmp_dir, True),
         )
 
+    def _load_trail_overlays(
+        match_id: str, rep: dict, video: Path, match: MatchSegment
+    ) -> dict | None:
+        from tt_data.pipeline import broadcast, overlay, story
+
+        data = stored_analysis(match_id)
+        if not data:
+            return None
+        told = None
+        given = scenes_input(match_id)
+        if given:
+            folder, config = given
+            told = story.read(folder.parent, config["story"])
+        raw_trail = data.get("trail")
+        if told is None and not raw_trail and not rep.get("shots"):
+            return None
+        if match.width and match.height:
+            width, height = match.width, match.height
+        else:
+            width, height, _, _ = broadcast._probe_video(video)
+        return overlay.build_rally_overlays(
+            rep,
+            told=told,
+            sides=data.get("sides"),
+            raw_trail=raw_trail,
+            width=width,
+            height=height,
+        )
+
     @app.post("/api/matches/{match_id}/export", response_model=JobStatus)
     def start_export_match(match_id: str, req: ExportMatchRequest) -> JobStatus:
         """Build a condensed match MP4 (rallies only) with an optional live TV scorebug."""
@@ -698,6 +727,9 @@ def create_app(
         filename = broadcast.export_filename(match.name)
         player_name = req.player_name.strip() or "Tú"
         rival_name = req.rival_name.strip() or "Rival"
+        overlays = (
+            _load_trail_overlays(match_id, rep, video, match) if req.show_trail else None
+        )
 
         def work(progress: ProgressCallback) -> dict:
             def check_cancelled() -> None:
@@ -711,6 +743,8 @@ def create_app(
                 player_name=player_name,
                 rival_name=rival_name,
                 show_score=req.show_score,
+                show_trail=req.show_trail,
+                overlays=overlays,
                 progress=progress,
                 check_cancelled=check_cancelled,
                 tmp_root=tmp_root,
@@ -801,6 +835,9 @@ def create_app(
         filename = broadcast.highlights_filename(match.name, vertical=req.vertical)
         player_name = req.player_name.strip() or "Tú"
         rival_name = req.rival_name.strip() or "Rival"
+        overlays = (
+            _load_trail_overlays(match_id, rep, video, match) if req.show_trail else None
+        )
 
         def work(progress: ProgressCallback) -> dict:
             def check_cancelled() -> None:
@@ -817,6 +854,8 @@ def create_app(
                 rival_name=rival_name,
                 show_score=req.show_score,
                 vertical=req.vertical,
+                show_trail=req.show_trail,
+                overlays=overlays,
                 progress=progress,
                 check_cancelled=check_cancelled,
                 tmp_root=tmp_root,

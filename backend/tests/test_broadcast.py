@@ -154,7 +154,11 @@ def test_export_match_endpoints_run_job_and_stream_mp4(tmp_path, monkeypatch):
         signature="sig",
         bounces=[],
         poses=[],
-        trail=[],
+        trail=[
+            dict(time=0.60, track=[[0.30, 0.50], [0.35, 0.48], [0.40, 0.46]]),
+            dict(time=0.70, track=[[0.35, 0.48], [0.45, 0.45], [0.50, 0.44]]),
+            dict(time=0.80, track=[[0.45, 0.45], [0.55, 0.46], [0.60, 0.48]]),
+        ],
         scores=[],
         warnings=[],
         doubts=[],
@@ -221,6 +225,7 @@ def test_export_match_endpoints_run_job_and_stream_mp4(tmp_path, monkeypatch):
                 player_name="Juan",
                 rival_name="Rival",
                 show_score=True,
+                show_trail=True,
                 top_n=5,
                 only_won=False,
                 vertical=True,
@@ -234,6 +239,7 @@ def test_export_match_endpoints_run_job_and_stream_mp4(tmp_path, monkeypatch):
             h_job = client.get(f"/api/jobs/{h_job['job_id']}").json()
         assert h_job["status"] == "completed", h_job
         assert h_job["result"]["vertical"] is True
+        assert h_job["result"]["trail"] is True
         assert h_job["result"]["clips"] == 2
 
         h_st = client.get("/api/matches/m1/highlights/status").json()
@@ -283,3 +289,118 @@ def test_rank_best_rallies_prefers_long_fast_topspin_clutch_rallies():
     )
     fallback = broadcast.rank_best_rallies(no_wins, top_n=5, only_won=True)
     assert [it["rally"] for it in fallback] == [1, 0]
+
+
+def test_overlay_draw_trail_and_telemetry_pill():
+    from tt_data.pipeline import overlay
+
+    raw_trail = [
+        dict(time=1.00, track=[[0.30, 0.50], [0.35, 0.48], [0.40, 0.46]]),
+        dict(time=1.08, track=[[0.35, 0.48], [0.45, 0.45], [0.50, 0.44]]),
+        dict(time=1.16, track=[[0.45, 0.45], [0.58, 0.46], [0.64, 0.48]]),
+    ]
+    rep = dict(
+        rallies=[dict(start=0.9, serve=1.0, end=2.2, set=1, winner="me", serving=True)],
+        shots=[
+            dict(rally=0, time=1.02, mine=True, speed=78, spin="top"),
+            dict(rally=0, time=1.60, mine=False, speed=54, spin="back"),
+        ],
+    )
+    ovs = overlay.build_rally_overlays(rep, raw_trail=raw_trail, width=640, height=360)
+    assert 0 in ovs
+    ov = ovs[0]
+
+    # Active shot telemetry window
+    s1 = overlay.active_shot_at(ov, 1.15)
+    assert s1 is not None and s1["speed"] == 78 and s1["spin"] == "top"
+    s2 = overlay.active_shot_at(ov, 1.70)
+    assert s2 is not None and s2["speed"] == 54 and s2["spin"] == "back"
+    assert overlay.active_shot_at(ov, 3.50) is None
+
+    # Drawing trail modifies pixels along the path
+    frame = np.full((360, 640, 3), (30, 40, 50), dtype=np.uint8)
+    before = frame.copy()
+    overlay.draw_ball_trail(frame, ov, 1.18)
+    assert int(np.count_nonzero(frame != before)) > 200
+
+    # Telemetry pill RGBA renders differently for topspin vs backspin
+    pill_top = overlay.render_telemetry_pill(78, "top", True, video_height=720)
+    pill_back = overlay.render_telemetry_pill(54, "back", False, video_height=720)
+    pill_spd = overlay.render_telemetry_pill(66, None, True, video_height=720)
+    assert pill_top.ndim == 3 and pill_top.shape[2] == 4
+    assert pill_back.ndim == 3 and pill_back.shape[2] == 4
+    assert pill_spd.shape[1] < pill_top.shape[1]
+
+    # Vertical 9:16 canvas output shape
+    canvas = overlay.make_vertical_canvas(frame, 1080, 608)
+    assert canvas.shape == (1920, 1080, 3) and canvas.dtype == np.uint8
+
+
+def test_build_highlights_with_trail_16x9_and_9x16(tmp_path):
+    from tt_data.pipeline import overlay
+
+    src = tmp_path / "match.mp4"
+    _make_video(src, seconds=5.0, fps=20, width=320, height=180, with_audio=True)
+
+    raw_trail = [
+        dict(
+            time=round(0.6 + i * 0.05, 3),
+            track=[
+                [0.2 + i * 0.02, 0.5],
+                [0.22 + i * 0.02, 0.45 - 0.01 * (i % 4)],
+                [0.24 + i * 0.02, 0.44],
+            ],
+        )
+        for i in range(20)
+    ]
+    rep = dict(
+        rallies=[
+            dict(start=0.5, serve=0.6, end=1.8, set=1, winner="me", serving=True, strokes=5),
+            dict(start=2.8, serve=2.9, end=4.0, set=1, winner="rival", serving=False, strokes=4),
+        ],
+        games=[],
+        shots=[
+            dict(rally=0, time=0.75, mine=True, speed=84, spin="top", kind="forehand", ends="in"),
+            dict(rally=0, time=1.20, mine=False, speed=62, spin="back", kind="backhand", ends="in"),
+        ],
+    )
+    ovs = overlay.build_rally_overlays(rep, raw_trail=raw_trail, width=320, height=180)
+
+    out_16x9 = tmp_path / "reel_16x9.mp4"
+    meta_16 = broadcast.build_highlights_video(
+        src,
+        rep,
+        out_16x9,
+        top_n=2,
+        only_won=False,
+        vertical=False,
+        show_trail=True,
+        overlays=ovs,
+    )
+    assert out_16x9.is_file() and meta_16["trail"] is True and meta_16["clips"] == 2
+    with av.open(str(out_16x9)) as container:
+        v = container.streams.video[0].codec_context
+        assert (v.width, v.height) == (320, 180)
+        assert len(container.streams.audio) == 1
+        # Verify mid-clip frame actually has non-uniform overlay pixels (trail + pill + scorebug)
+        frames = [f.to_ndarray(format="bgr24") for f in container.decode(video=0)]
+        assert len(frames) >= 20
+        mid = frames[len(frames) // 4]
+        assert float(mid.std()) > 10.0
+
+    out_9x16 = tmp_path / "reel_9x16.mp4"
+    meta_9 = broadcast.build_highlights_video(
+        src,
+        rep,
+        out_9x16,
+        top_n=1,
+        only_won=True,
+        vertical=True,
+        show_trail=True,
+        overlays=ovs,
+    )
+    assert out_9x16.is_file() and meta_9["trail"] is True and meta_9["vertical"] is True
+    with av.open(str(out_9x16)) as container:
+        v = container.streams.video[0].codec_context
+        assert (v.width, v.height) == (1080, 1920)
+        assert len(container.streams.audio) == 1
