@@ -705,3 +705,58 @@ def test_full_3d_rally(tmp_path, vertical, slow, audio):
         if audio:
             sound = video.streams.audio[0]
             assert float(sound.duration * sound.time_base) == pytest.approx(duration, abs=0.08)
+
+
+def test_export_3d_rally_http_endpoint(tmp_path):
+    import json
+
+    from fastapi.testclient import TestClient
+
+    from tt_data.config import Settings
+    from tt_data.main import create_app
+    from tt_data.models import MatchSegment
+
+    settings = Settings.from_data_dir(tmp_path)
+    app = create_app(settings)
+    store = app.state.store
+    store.upsert_match(
+        MatchSegment(
+            id="m3d",
+            source_id="s",
+            name="Liga Jornada 7",
+            start_sec=0.0,
+            end_sec=1.0,
+            duration_sec=1.0,
+            status="ready",
+        )
+    )
+    _make_video(store.match_video_path("m3d"), seconds=1.0, with_audio=True)
+    scenes_dir = store.match_dir("m3d") / "scenes"
+    scenes_dir.mkdir(parents=True, exist_ok=True)
+    sc = dict(
+        start=0.2,
+        end=0.6,
+        fps=30.0,
+        camera=dict(position=[76.0, 500.0, 140.0], forward=[0.0, -0.95, -0.3], fov=40.0),
+        ball=[[76.0, 20.0 + 18.0 * i, 26.0] for i in range(13)],
+        events=[dict(kind="hit", time=0.2, at=[76.0, 20.0, 26.0])],
+    )
+    (scenes_dir / "plan.json").write_text(
+        json.dumps(dict(rallies=[dict(rally=0, scene=sc)])), encoding="utf-8"
+    )
+
+    with TestClient(app) as client:
+        r_ok = client.post(
+            "/api/matches/m3d/scenes/0/export",
+            json=dict(vertical=True, camera_mode="cinematic", show_speed=True),
+        )
+        assert r_ok.status_code == 200
+        assert r_ok.headers["content-type"] == "video/mp4"
+        assert "liga-jornada-7-jugada-1-3d-reel.mp4" in r_ok.headers.get("content-disposition", "")
+        assert len(r_ok.content) > 5_000
+
+        r_404 = client.post(
+            "/api/matches/m3d/scenes/99/export",
+            json=dict(vertical=False, camera_mode="wide", show_speed=True),
+        )
+        assert r_404.status_code == 404
