@@ -366,6 +366,12 @@ def match_summary(rep: dict) -> dict:
         elif kind == "backhand":
             bh_total += 1
             bh_miss += miss
+    sr = rep.get("spin_response") or {}
+    vb = sr.get("vs_back") or {}
+    back_lift_n = int((vb.get("top") or {}).get("n") or 0)
+    back_push_n = int((vb.get("back") or {}).get("n") or 0)
+    back_miss_n = int((vb.get("miss") or {}).get("n") or 0)
+    back_faced_n = int(vb.get("n") or 0)
     return dict(
         points_won=pts_won,
         points_total=pts_total,
@@ -377,6 +383,10 @@ def match_summary(rep: dict) -> dict:
         fh_total=fh_total,
         bh_miss=bh_miss,
         bh_total=bh_total,
+        back_lift_n=back_lift_n,
+        back_classified_n=back_lift_n + back_push_n,
+        back_miss_n=back_miss_n,
+        back_faced_n=back_faced_n,
         avg_hits=round(sum(hits) / len(hits), 1) if hits else None,
         games=list(rep.get("games") or []) if rep.get("confirmed") else [],
     )

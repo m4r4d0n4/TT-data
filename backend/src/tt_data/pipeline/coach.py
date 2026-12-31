@@ -279,6 +279,44 @@ def extract_pattern_metric(
                 ok += 1
         return ok, total, list(dict.fromkeys(err_ids))
 
+    if pattern_id in (
+        "spin_back_open",
+        "spin_back_lift_win",
+        "spin_back_control",
+        "spin_top_control",
+    ):
+        sr = rep.get("spin_response") or {}
+        if pattern_id == "spin_top_control":
+            vt = sr.get("vs_top") or {}
+            total = int(vt.get("n") or 0)
+            miss = vt.get("miss") or {}
+            mn = int(miss.get("n") or 0)
+            return max(0, total - mn), total, list(miss.get("rallies") or [])
+        vb = sr.get("vs_back") or {}
+        b_top = vb.get("top") or {}
+        b_back = vb.get("back") or {}
+        b_miss = vb.get("miss") or {}
+        if pattern_id == "spin_back_open":
+            top_n = int(b_top.get("n") or 0)
+            back_n = int(b_back.get("n") or 0)
+            top_set = set(b_top.get("rallies") or [])
+            pure_back = [ri for ri in (b_back.get("rallies") or []) if ri not in top_set]
+            return top_n, top_n + back_n, pure_back or list(b_back.get("rallies") or [])
+        if pattern_id == "spin_back_lift_win":
+            won = int(b_top.get("rallies_won") or 0)
+            scored = int(b_top.get("rallies_scored") or 0)
+            lost_lifts = [
+                ri
+                for ri in (b_top.get("rallies") or [])
+                if isinstance(ri, int)
+                and 0 <= ri < len(rallies)
+                and rallies[ri].get("winner") == "rival"
+            ]
+            return won, scored, lost_lifts
+        total = int(vb.get("n") or 0)
+        mn = int(b_miss.get("n") or 0)
+        return max(0, total - mn), total, list(b_miss.get("rallies") or [])
+
     return 0, 0, []
 
 
@@ -524,6 +562,50 @@ _EN_COPY: dict[str, dict[str, Any]] = {
             "Strike near the top of the bounce so the ball drops inside the baseline.",
         ],
         note="Close face & brush",
+    ),
+    "spin_back_open": dict(
+        title="First-ball opening against backspin",
+        focus_short="opening against backspin",
+        prescription="3 sets × 10 backspin balls",
+        target_label="Target: ≥ 8/10 spinny openings instead of pushing back",
+        how_to=[
+            "Have a partner feed long backspin to forehand or backhand and commit to lifting.",
+            "Prioritize heavy brushing arc over raw speed so you take the initiative early.",
+        ],
+        note="Lift & take initiative",
+    ),
+    "spin_back_lift_win": dict(
+        title="Safe high-spin opening + follow-up",
+        focus_short="your opening against backspin",
+        prescription="3 sets × 10 sequences",
+        target_label="Target: ≥ 7/10 controlled openings + ready for next block",
+        how_to=[
+            "Open backspin with heavy topspin to the opponent's elbow or backhand, not the edge.",
+            "Recover immediately after brushing so you win the next ball instead of rushing.",
+        ],
+        note="Spin opening + recover",
+    ),
+    "spin_back_control": dict(
+        title="Clean control against backspin",
+        focus_short="returning backspin",
+        prescription="3 sets × 12 backspin balls",
+        target_label="Target: ≥ 10/12 low pushes or safe lifts on table",
+        how_to=[
+            "Read the incoming spin early: brush up to lift, or open the face to push low.",
+            "Keep the ball away from the top of the net and avoid popping it high.",
+        ],
+        note="Read spin & stay low",
+    ),
+    "spin_top_control": dict(
+        title="Active block & counter against topspin",
+        focus_short="controlling topspin",
+        prescription="3 sets × 12 topspin balls",
+        target_label="Target: ≥ 10/12 controlled blocks deep on table",
+        how_to=[
+            "Meet the ball early off the bounce with a slightly closed racket face.",
+            "Absorb pace with relaxed fingers and redirect to the open corner or elbow.",
+        ],
+        note="Closed face off bounce",
     ),
 }
 
@@ -994,6 +1076,90 @@ def drill_spec(pattern_id: str, meta: dict | None = None, lang: str = "es") -> d
                 target_zone=[0.24, 0.10, 0.76, 0.34],
                 spin="top",
                 note="Cierra pala y cepilla",
+            ),
+        ),
+        "spin_back_open": dict(
+            title="Apertura de primera bola ante cortada",
+            focus_short="abrir ante bola cortada",
+            prescription="3 series × 10 bolas cortadas",
+            target_label="Objetivo: ≥ 8/10 aperturas con giro en lugar de cortar de nuevo",
+            target_hits=8,
+            target_total=10,
+            how_to=[
+                "Pide bolas cortadas largas y comprométete a levantarlas en vez de cortar.",
+                "Prioriza cepillar de abajo arriba con buena parábola antes que buscar potencia.",
+            ],
+            diagram=dict(
+                mode="attack",
+                from_pt=[0.30, 0.12],
+                bounce_1=[0.34, 0.84],
+                bounce_2=[0.26, 0.16],
+                target_zone=[0.10, 0.05, 0.50, 0.28],
+                spin="back",
+                note="Levantar y tomar iniciativa",
+            ),
+        ),
+        "spin_back_lift_win": dict(
+            title="Apertura segura ante cortada + continuación",
+            focus_short="tu apertura ante bola cortada",
+            prescription="3 series × 10 secuencias",
+            target_label="Objetivo: ≥ 7/10 aperturas con giro listas para el siguiente golpe",
+            target_hits=7,
+            target_total=10,
+            how_to=[
+                "Levanta la cortada con mucho giro al codo o revés rival sin apurar líneas.",
+                "Recupera posición al instante tras cepillar para rematar el bloqueo rival.",
+            ],
+            diagram=dict(
+                mode="attack",
+                from_pt=[0.52, 0.12],
+                bounce_1=[0.62, 0.82],
+                bounce_2=[0.46, 0.16],
+                target_zone=[0.28, 0.06, 0.66, 0.28],
+                spin="back",
+                note="Giro al codo + recuperar",
+            ),
+        ),
+        "spin_back_control": dict(
+            title="Control y ajuste ante bola cortada",
+            focus_short="el control ante cortada",
+            prescription="3 series × 12 bolas cortadas",
+            target_label="Objetivo: ≥ 10/12 devoluciones bajas o aperturas dentro",
+            target_hits=10,
+            target_total=12,
+            how_to=[
+                "Lee el efecto pronto: cepilla hacia arriba si abres, o abre pala si cortas bajo.",
+                "Evita dejarla en la red o levantarla demasiado alta al centro.",
+            ],
+            diagram=dict(
+                mode="receive",
+                from_pt=[0.48, 0.10],
+                bounce_1=[0.44, 0.78],
+                bounce_2=[0.30, 0.20],
+                target_zone=[0.14, 0.08, 0.56, 0.34],
+                spin="back",
+                note="Leer efecto y pasar bajo",
+            ),
+        ),
+        "spin_top_control": dict(
+            title="Bloqueo activo y control ante liftada",
+            focus_short="controlar la bola liftada",
+            prescription="3 series × 12 bolas liftadas",
+            target_label="Objetivo: ≥ 10/12 bloqueos firmes profundos a la mesa",
+            target_hits=10,
+            target_total=12,
+            how_to=[
+                "Contacta pronto tras el bote con la pala ligeramente cerrada y antebrazo firme.",
+                "Amortigua el efecto con mano relajada y dirige al codo o esquina abierta.",
+            ],
+            diagram=dict(
+                mode="receive",
+                from_pt=[0.26, 0.12],
+                bounce_1=[0.32, 0.80],
+                bounce_2=[0.74, 0.18],
+                target_zone=[0.54, 0.06, 0.90, 0.30],
+                spin="top",
+                note="Pala cerrada tras el bote",
             ),
         ),
     }

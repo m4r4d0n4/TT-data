@@ -1,9 +1,21 @@
-import type {
-  MatchReport,
-  ReportRally,
-  SpinResponseGroup,
-  SpinResponseNote,
+import { useState } from "react";
+import {
+  ApiError,
+  api,
+  type MatchReport,
+  type ReportRally,
+  type SpinResponseGroup,
+  type SpinResponseNote,
 } from "../api/client";
+import { language } from "../i18n";
+
+const NOTE_DRILL_PATTERN: Record<string, string> = {
+  back_conservative: "spin_back_open",
+  back_lift_risky: "spin_back_lift_win",
+  back_miss_net: "spin_back_control",
+  back_miss_out: "spin_back_control",
+  top_miss_high: "spin_top_control",
+};
 
 type Play = (title: string, rallies: ReportRally[]) => void;
 
@@ -159,15 +171,35 @@ function SpinRow({
 
 /** How the player answers incoming backspin (lift vs push vs miss) and topspin, with clips. */
 export function SpinResponse({ report, play }: { report: MatchReport; play: Play }) {
+  const [pinned, setPinned] = useState<Record<string, boolean>>({});
+  const [pinBusy, setPinBusy] = useState<string | null>(null);
+  const [pinError, setPinError] = useState<string | null>(null);
+
   const sr = report.spin_response;
   if (!sr) return null;
   const hasBack = sr.vs_back.n >= 5;
   const hasTop = sr.vs_top.n >= 5;
   if (!hasBack && !hasTop) return null;
 
-  const renderedNotes = sr.notes
-    .map(noteText)
-    .filter((s): s is string => Boolean(s));
+  async function trainPattern(patternId: string) {
+    setPinBusy(patternId);
+    setPinError(null);
+    try {
+      await api.pinCoachDrill(patternId, undefined, language);
+      setPinned(prev => ({ ...prev, [patternId]: true }));
+    } catch (e) {
+      setPinError(e instanceof ApiError ? e.message : "No se pudo añadir al plan.");
+    } finally {
+      setPinBusy(null);
+    }
+  }
+
+  const renderedNotes = sr.notes.flatMap(n => {
+    const text = noteText(n);
+    if (!text) return [];
+    const pattern: string | undefined = NOTE_DRILL_PATTERN[n.id];
+    return [{ note: n, text, pattern }];
+  });
 
   return (
     <div className="spin-resp">
@@ -190,9 +222,22 @@ export function SpinResponse({ report, play }: { report: MatchReport; play: Play
       />
       {renderedNotes.length > 0 && (
         <div className="spin-resp-notes">
-          {renderedNotes.map((line, i) => (
-            <p key={i}>{line}</p>
+          {renderedNotes.map(({ note, text, pattern }, i) => (
+            <div key={`${note.id}-${i}`} className="spin-note-row">
+              <p>{text}</p>
+              {pattern && (
+                <button
+                  type="button"
+                  className="link small spin-note-train"
+                  disabled={pinBusy === pattern || Boolean(pinned[pattern])}
+                  onClick={() => trainPattern(pattern)}
+                >
+                  {pinned[pattern] ? "En tu plan ✓" : "+ Entrenar esto"}
+                </button>
+              )}
+            </div>
           ))}
+          {pinError && <p className="error small">{pinError}</p>}
         </div>
       )}
       <p className="muted small">
