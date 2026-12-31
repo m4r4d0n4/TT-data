@@ -58,6 +58,28 @@ def finished(folder):
     return {int(f.stem) for f in folder.glob("*.json") if f.stem.isdigit()}
 
 
+def ball_ready(index: dict) -> list[int]:
+    """Sorted rally indices with a ball-only 3D scene available in ``plan.json``."""
+    return sorted(
+        int(r["rally"]) for r in (index.get("rallies") or ()) if r.get("quality") != "none"
+    )
+
+
+def ball_scene(folder: Path, rally: int) -> dict | None:
+    """Return one rally's ball-only 3D scene from ``plan.json`` (or ``gaps.json``)."""
+    source = folder / ("gaps.json" if rally >= GAP else "plan.json")
+    if not source.is_file():
+        return None
+    try:
+        raw = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for entry in raw.get("rallies") or ():
+        if entry.get("rally") == rally and isinstance(entry.get("scene"), dict):
+            return dict(entry["scene"], players={})
+    return None
+
+
 def pending(folder, index, later=(), *, include_gaps=True):
     """What the worker still has to do: rallies, then gaps (optional), then ``later``."""
     done = finished(folder) | {int(f.stem) for f in folder.glob("*.skip")}

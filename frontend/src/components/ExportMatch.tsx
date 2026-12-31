@@ -30,6 +30,8 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
   const [showTrailFull, setShowTrailFull] = useState(false);
   const [show3DReel, setShow3DReel] = useState(true);
   const [show3DFull, setShow3DFull] = useState(false);
+  const [style, setStyle] = useState<"ball" | "players">("ball");
+  const [camera, setCamera] = useState<"orbit" | "follow">("orbit");
   const [anonymizePdf, setAnonymizePdf] = useState(false);
 
   // Best-rallies reel options
@@ -182,6 +184,8 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
           show_score: hasWinners && showScore,
           show_trail: showTrailReel,
           show_3d: show3DReel,
+          style_3d: style,
+          camera_3d: camera,
           top_n: topN,
           only_won: hasMyWins && onlyWon,
           vertical,
@@ -194,6 +198,8 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
           show_score: hasWinners && showScore,
           show_trail: showTrailFull,
           show_3d: show3DFull,
+          style_3d: style,
+          camera_3d: camera,
         });
         setFullJob(created);
       }
@@ -436,6 +442,18 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
               />{" "}
               Incluir transición épica 3D (Bullet Time)
             </label>
+            {(mode === "highlights" ? show3DReel : show3DFull) && (
+              <div className="export-3d">
+                <label>Estilo 3D<select disabled={!!active || busy} value={style}
+                  onChange={e => setStyle(e.target.value === "players" ? "players" : "ball")}>
+                  <option value="ball">Solo bola (más limpio)</option><option value="players">Con jugadores</option>
+                </select></label>
+                <label>Cámara 3D<select disabled={!!active || busy} value={camera}
+                  onChange={e => setCamera(e.target.value === "follow" ? "follow" : "orbit")}>
+                  <option value="orbit">Órbita 3/4</option><option value="follow">Seguir bola</option>
+                </select></label>
+              </div>
+            )}
             {!hasWinners && (
               <p className="muted small">
                 Marca quién gana los puntos para incluir el marcador.

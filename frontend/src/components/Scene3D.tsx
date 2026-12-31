@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import * as THREE from "three";
+import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { api, spinNames, type Body, type Movement, type Point3, type Scene, type Scenes } from "../api/client";
 import type { SheetClock } from "./InlineVideo";
 import { useClip } from "../hooks/useClip";
 
 const WIDTH = 152.5, LENGTH = 274, NET = 15.25, FLOOR = -76;
-const views = ["Vídeo", "Tus ojos", "Rival", "Arriba", "Lado"] as const;
+const views = ["3/4 limpio", "Seguir bola", "Vídeo", "Arriba", "Lado", "Tus ojos", "Rival"] as const;
 type View = (typeof views)[number];
 const colours = { me: 0x61dfbd, rival: 0xff9d45 };
 /** The scene is in centimetres with z upwards; three.js wants y upwards. */
@@ -92,36 +93,116 @@ function player(body: Body, shirt: number) {
   };
 }
 
+function texture(paint: (ctx: CanvasRenderingContext2D) => void, size = 256) {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  paint(canvas.getContext("2d")!);
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  return map;
+}
+
+function radial(inner: string, outer: string) {
+  return texture(ctx => {
+    const gradient = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+    gradient.addColorStop(0, inner);
+    gradient.addColorStop(1, outer);
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, 256, 256);
+  });
+}
+
 function hall() {
   const world = new THREE.Scene();
-  world.background = new THREE.Color(0x16202b);
-  world.add(new THREE.HemisphereLight(0xffffff, 0x35506b, 1.9));
-  const sun = new THREE.DirectionalLight(0xffffff, 2.2);
-  sun.position.set(180, 420, 220);
-  sun.target.position.set(WIDTH / 2, 0, LENGTH / 2);
+  const x = WIDTH / 2, y = LENGTH / 2;
+  world.background = radial("#463d37", "#100f12");
+  world.add(new THREE.HemisphereLight(0xe4efff, 0xb69b87, 1.15));
+  const top = new THREE.SpotLight(0xffffff, 420000, 0, .8, .75);
+  top.position.set(x, 390, y);
+  top.target.position.set(x, 0, y);
+  const sun = new THREE.DirectionalLight(0xffdfbf, 1.6);
+  sun.position.set(390, 240, 20);
+  sun.target.position.set(x, 0, y);
   sun.castShadow = true;
   sun.shadow.mapSize.set(1024, 1024);
   Object.assign(sun.shadow.camera, {left: -350, right: 350, top: 350, bottom: -350, far: 1100});
-  world.add(sun, sun.target);
-  const box = (size: Point3, place: Point3, colour: number, opacity = 1) => {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(size[0], size[2], size[1]),
-      new THREE.MeshStandardMaterial({color: colour, roughness: .8, transparent: opacity < 1, opacity}));
+  world.add(top, top.target, sun, sun.target);
+
+  function solid(shape: THREE.BufferGeometry, place: Point3, color: number) {
+    const mesh = new THREE.Mesh(shape, new THREE.MeshStandardMaterial({ color, roughness: .78 }));
     mesh.position.copy(vec(place));
     mesh.receiveShadow = true;
-    mesh.castShadow = opacity === 1 && size[2] > 1;
     world.add(mesh);
-  };
-  const x = WIDTH / 2, y = LENGTH / 2;
-  box([1400, 1800, 1], [x, y, FLOOR - .5], 0x1b7f8f);
-  box([WIDTH, LENGTH, 2.5], [x, y, -1.25], 0x2b4fae);
+    return mesh;
+  }
+  const box = ([w, l, h]: Point3, place: Point3, color = 0x171b22) =>
+    solid(new THREE.BoxGeometry(w, h, l), place, color);
+  solid(new RoundedBoxGeometry(WIDTH - 2, 7, LENGTH - 2, 2, 1), [x, y, -5.5], 0x1a202c);
+  box([WIDTH, LENGTH, 2.5], [x, y, -1.25], 0x205399);
   for (const side of [1, WIDTH - 1]) box([2, LENGTH, .1], [side, y, .05], 0xffffff);
-  for (const end of [1, LENGTH - 1]) box([WIDTH, 2, .1], [x, end, .05], 0xffffff);
-  box([.4, LENGTH, .1], [x, y, .05], 0xffffff);
-  box([WIDTH + 30.5, .6, NET - 1.5], [x, y, NET / 2 - .7], 0x101820, .5);
+  for (const end of [1, LENGTH - 1]) box([WIDTH - 4, 2, .1], [x, end, .05], 0xffffff);
+  box([.4, LENGTH - 4, .1], [x, y, .05], 0xffffff);
+  for (const px of [15, WIDTH - 15]) for (const py of [35, LENGTH - 35]) {
+    const leg = box([5, 5, 60], [px, py, -39]);
+    leg.material.metalness = .6;
+    const sign = py < y ? 1 : -1;
+    box([3, 3, 74], [px, py + sign * 27, -34]).rotation.x = sign * Math.PI / 4;
+    const wheel = solid(new THREE.CylinderGeometry(5, 5, 4, 24), [px, py, FLOOR + 5], 0x090a0d);
+    wheel.rotation.z = Math.PI / 2;
+    solid(new THREE.CylinderGeometry(2, 2, 4.5, 16), [px, py, FLOOR + 5], 0x707680).rotation.z = Math.PI / 2;
+  }
+  const mesh = texture(ctx => {
+    ctx.fillStyle = "#10151d";
+    ctx.fillRect(0, 0, 16, 3);
+    ctx.fillRect(0, 0, 3, 16);
+  }, 16);
+  mesh.wrapS = mesh.wrapT = THREE.RepeatWrapping;
+  mesh.repeat.set(144, 12);
+  const net = new THREE.Mesh(new THREE.PlaneGeometry(WIDTH + 30.5, NET),
+    new THREE.MeshBasicMaterial({ map: mesh, transparent: true, opacity: .8, depthWrite: false, side: THREE.DoubleSide }));
+  net.position.set(x, NET / 2, y);
+  world.add(net);
   box([WIDTH + 30.5, .9, 1.5], [x, y, NET - .75], 0xffffff);
-  for (const px of [15, WIDTH - 15]) for (const py of [35, LENGTH - 35])
-    box([5, 5, -FLOOR - 2.5], [px, py, FLOOR / 2 - 1.25], 0x1c2530);
+  for (const px of [-15.25, WIDTH + 15.25]) {
+    box([2, 2, NET + 5], [px, y, NET / 2 - 2.5], 0x48515a);
+    box([18, 3, 2], [px < 0 ? -8 : WIDTH + 8, y, -4], 0x48515a);
+  }
   return world;
+}
+
+/** Split at events and missing frames. Tube rings use frame time, not arc length. */
+function trails(scene: Scene, world: THREE.Scene) {
+  const arcs = [];
+  let leg = -1;
+  for (let start = 0; start + 1 < scene.ball.length;) {
+    while (scene.events[leg + 1]?.time <= scene.start + (start + .5) / scene.fps) leg++;
+    const limit = Math.round(((scene.events[leg + 1]?.time ?? scene.end) - scene.start) * scene.fps);
+    const points = [];
+    for (let i = start; i <= limit && scene.ball[i]; i++) points.push(vec(scene.ball[i]!));
+    if (points.length < 2) { start++; continue; }
+    const count = points.length - 1;
+    const curve = new THREE.CatmullRomCurve3(points);
+    curve.getPointAt = curve.getPoint.bind(curve);
+    curve.getTangentAt = curve.getTangent.bind(curve);
+    const geometry = new THREE.TubeGeometry(curve, count * 4, .95, 6);
+    const colors = [];
+    const estimated = (scene.flights[leg] ?? "seen") !== "seen";
+    for (let i = 0; i <= count * 4; i++) {
+      const k = Math.min(count - 1, Math.floor(i / 4));
+      const speed = points[k].distanceTo(points[k + 1]) * scene.fps * .036;
+      const color = estimated ? new THREE.Color(0xff594e)
+        : new THREE.Color(0xffd34d).lerp(new THREE.Color(0xff7a1a), Math.min(1, speed / 90));
+      for (let j = 0; j <= 6; j++) colors.push(color.r, color.g, color.b);
+    }
+    geometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    const tube = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+      vertexColors: true, transparent: true, depthWrite: false, toneMapped: false,
+    }));
+    world.add(tube);
+    arcs.push({ tube, start, count });
+    start += count;
+  }
+  return arcs;
 }
 
 /** Hits with what the flight of the ball tells about them. */
@@ -149,11 +230,11 @@ const WALK = 1000;
 const STEP = 300;
 
 /** The hall and both players. It lasts as long as the match is open; the rallies pass through it. */
-function stage(box: HTMLElement, bodies: Record<"me" | "rival", Body>, clock: () => { time: number; rate: number } | undefined,
+function stage(box: HTMLElement, players: () => boolean, clock: () => { time: number; rate: number } | undefined,
   view: () => View, tell: (hit: number) => void) {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
-  renderer.shadowMap.enabled = true;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
   box.append(renderer.domElement);
   const world = hall();
   const camera = new THREE.PerspectiveCamera(40, 16 / 9, 5, 3000);
@@ -164,17 +245,36 @@ function stage(box: HTMLElement, bodies: Record<"me" | "rival", Body>, clock: ()
   const size = new ResizeObserver(() => renderer.setSize(box.clientWidth, box.clientWidth * 9 / 16));
   size.observe(box);
 
-  const people = [true, false].map(mine => ({ mine, body: player(bodies[mine ? "me" : "rival"], mine ? colours.me : colours.rival) }));
-  people.forEach(p => world.add(p.body.group));
-  const ball = new THREE.Mesh(new THREE.SphereGeometry(2.6, 18, 14),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x777766 }));
-  ball.castShadow = true;
-  const tail = Array.from({ length: 14 }, (_, i) => new THREE.Mesh(ball.geometry,
-    new THREE.MeshBasicMaterial({ color: 0xffe450, transparent: true, opacity: .55 * (1 - i / 14) })));
-  world.add(ball, ...tail);
-  const circle = new THREE.RingGeometry(3.5, 6, 28);
-  let marks: { ring: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>; time: number }[] = [];
-  const clean = () => marks.forEach(m => { world.remove(m.ring); m.ring.material.dispose(); });
+  const people: { mine: boolean; body: ReturnType<typeof player> }[] = [];
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(2.5, 24, 18),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x999999 }));
+  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(2, 2),
+    new THREE.MeshBasicMaterial({ map: radial("#000000", "transparent"), transparent: true, depthWrite: false }));
+  renderer.localClippingEnabled = true;
+  shadow.material.clippingPlanes = [
+    new THREE.Plane(new THREE.Vector3(1, 0, 0), 0),
+    new THREE.Plane(new THREE.Vector3(-1, 0, 0), WIDTH),
+    new THREE.Plane(new THREE.Vector3(0, 0, 1), 0),
+    new THREE.Plane(new THREE.Vector3(0, 0, -1), LENGTH),
+  ];
+  shadow.rotation.x = -Math.PI / 2;
+  world.add(ball, shadow);
+  const circle = new THREE.CircleGeometry(3, 32);
+  const cyan = new THREE.MeshBasicMaterial({ color: 0x3fe0ff, toneMapped: false });
+  const wave = new THREE.Mesh(new THREE.RingGeometry(.95, 1, 64),
+    new THREE.MeshBasicMaterial({ color: 0xd5faff, transparent: true, toneMapped: false, depthWrite: false }));
+  wave.rotation.x = -Math.PI / 2;
+  world.add(wave);
+  let arcs: ReturnType<typeof trails> = [];
+  let marks: { ring: THREE.Mesh; time: number }[] = [];
+  function clean() {
+    marks.forEach(m => world.remove(m.ring));
+    for (const { tube } of arcs) {
+      world.remove(tube);
+      tube.geometry.dispose();
+      tube.material.dispose();
+    }
+  }
 
   const middle = new THREE.Vector3(WIDTH / 2, 5, LENGTH / 2);
   let scene: Scene | undefined, coming: Scene | undefined, shots: Shots = [];
@@ -189,12 +289,14 @@ function stage(box: HTMLElement, bodies: Record<"me" | "rival", Body>, clock: ()
     coming = undefined;
     now = scene.start;
     since = performance.now();
+    if (shown === "Vídeo") moved = true;
     shots = describe(scene);
     told = -2;
     box.classList.remove("dark");
     clean();
+    arcs = trails(scene, world);
     marks = scene.events.filter(e => e.kind === "bounce").map(e => {
-      const ring = new THREE.Mesh(circle, new THREE.MeshBasicMaterial({ color: 0xffb14d, transparent: true, side: THREE.DoubleSide }));
+      const ring = new THREE.Mesh(circle, cyan);
       ring.rotation.x = -Math.PI / 2;
       ring.position.set(e.at[0], .3, e.at[1]);
       world.add(ring);
@@ -217,42 +319,65 @@ function stage(box: HTMLElement, bodies: Record<"me" | "rival", Body>, clock: ()
     const time = Math.min(scene.end, Math.max(scene.start, now));
     const position = (time - scene.start) * scene.fps;
     const part = walk ? Math.min(1, (instant - since) / walk) : 1, share = part * part * (3 - 2 * part);
+    renderer.shadowMap.enabled = players();
     const eyes = new Map<boolean, THREE.Vector3>();
     for (const p of people) {
-      const movement = scene.players[(scene.me === "near") === p.mine ? "near" : "far"];
+      const movement = players() && scene.players[(scene.me === "near") === p.mine ? "near" : "far"];
       p.body.group.visible = !!movement;
       if (movement) eyes.set(p.mine, p.body.move(movement, position, share));
     }
-    const place = part === 1 && at(scene.ball, position);
+    const place = (!players() || part === 1) && at(scene.ball, position);
     ball.visible = !!place;
     if (place) ball.position.copy(place);
-    // Red where the ball is hardly seen: that part of the flight is a guess.
-    const leg = scene.events.filter(e => e.time <= time).length - 1;
-    const sure = (scene.flights[leg] ?? "seen") === "seen";
-    tail.forEach((dot, i) => {
-      const back = position - (i + 1) * .55;
-      const was = place && back > 0 && at(scene!.ball, back);
-      dot.visible = !!was;
-      if (was) dot.position.copy(was);
-      dot.material.color.set(sure ? 0xffe450 : 0xff7d6b);
-      dot.scale.setScalar(.85 - i * .045);
-    });
+    shadow.visible = !!place && place.x >= 0 && place.x <= WIDTH && place.z >= 0 && place.z <= LENGTH;
+    if (place && shadow.visible) {
+      const height = Math.max(0, place.y);
+      const radius = 3 + height * .07;
+      shadow.position.set(place.x, .2, place.z);
+      shadow.scale.setScalar(radius);
+      shadow.material.opacity = .78 / (1 + height / 30);
+    }
+    const hit = shots.filter(s => s.time <= time).length - 1;
+    const stroke = shots[hit];
+    const first = stroke ? Math.round((stroke.time - scene.start) * scene.fps) : 0;
+    const prevHit = hit >= 1 ? Math.round((shots[hit - 1].time - scene.start) * scene.fps) : 0;
+    const ghostFrom = hit >= 2 ? Math.round((shots[hit - 2].time - scene.start) * scene.fps) : 0;
+    for (const { tube, start, count } of arcs) {
+      const keep = position > start && start >= ghostFrom;
+      tube.visible = keep;
+      if (!keep) continue;
+      tube.geometry.setDrawRange(0, Math.floor(Math.min(count, Math.max(0, position - start)) * 4) * 36);
+      tube.material.opacity = start < first ? (start >= prevHit ? .20 : .10) : .95;
+    }
+    wave.visible = false;
+    const pastMarks = marks.filter(m => time >= m.time);
+    const keepMarks = new Set(pastMarks.slice(-4));
     for (const m of marks) {
       const age = time - m.time;
-      m.ring.visible = age >= 0 && age < 1.5;
-      m.ring.material.opacity = 1 - age / 1.5;
+      m.ring.visible = keepMarks.has(m);
+      if (age >= 0 && age < .45) {
+        wave.visible = true;
+        wave.position.copy(m.ring.position).y = .4;
+        wave.scale.setScalar(4 + 18 * age / .45);
+        wave.material.opacity = 1 - age / .45;
+      }
     }
     const seen = view();
     const inside = seen === "Tus ojos" || seen === "Rival";
-    orbit.enabled = seen !== "Vídeo" && !inside;
+    orbit.enabled = seen !== "Vídeo" && seen !== "Seguir bola" && !inside;
     // From inside, only the racket is left: the bones carry it, not the skin.
     for (const p of people) p.body.group.material.visible = !inside || p.mine !== (seen === "Tus ojos");
     if (seen !== shown || moved) {
       shown = seen;
       moved = false;
-      camera.fov = seen === "Vídeo" ? scene.camera.fov : inside ? 68 : 40;
+      camera.fov = seen === "Vídeo" ? scene.camera.fov : inside ? 68 : seen === "Seguir bola" ? 36 : 40;
       camera.updateProjectionMatrix();
       orbit.target.copy(middle);
+      if (seen === "3/4 limpio") {
+        orbit.target.y = -20;
+        camera.position.set(WIDTH / 2 + 315, 195, LENGTH / 2 + 330);
+      }
+      if (seen === "Seguir bola") camera.position.set(WIDTH / 2 + 310, 155, LENGTH / 2 + 185);
       if (seen === "Lado") camera.position.set(WIDTH / 2 + 500, 150, LENGTH / 2 + 110);
       if (seen === "Arriba") camera.position.set(WIDTH / 2 + 1, 660, LENGTH / 2);
       orbit.update();
@@ -260,6 +385,10 @@ function stage(box: HTMLElement, bodies: Record<"me" | "rival", Body>, clock: ()
     if (seen === "Vídeo") {
       camera.position.copy(vec(scene.camera.position));
       camera.lookAt(camera.position.clone().add(vec(scene.camera.forward)));
+    } else if (seen === "Seguir bola") {
+      orbit.target.lerp(place || middle, 1 - Math.exp(-passed * 6));
+      camera.position.copy(orbit.target).add(new THREE.Vector3(310, 155, 185));
+      camera.lookAt(orbit.target);
     } else if (inside) {
       const mine = seen === "Tus ojos";
       const head = eyes.get(mine);
@@ -267,16 +396,22 @@ function stage(box: HTMLElement, bodies: Record<"me" | "rival", Body>, clock: ()
       const far = (scene.me === "near") === mine ? 40 : LENGTH - 40;
       camera.lookAt(WIDTH / 2, 0, far);
     }
-    const hit = shots.filter(s => s.time <= time).length - 1;
     if (hit !== told) { told = hit; tell(hit); }
     renderer.render(world, camera);
   };
   draw();
   return {
+    install(bodies: Record<"me" | "rival", Body>) {
+      for (const side of ["me", "rival"] as const) {
+        const body = player(bodies[side], colours[side]);
+        people.push({ mine: side === "me", body });
+        world.add(body.group);
+      }
+    },
     /** Go on to another rally. Returns how long it takes to be in place. */
     show(next: Scene, flow: boolean) {
       steps = flow ? STEP : WALK;
-      if (!scene) { enter(next); return 0; }
+      if (!scene || !players()) { enter(next); return 0; }
       if (scene.me === next.me) { enter(next); return steps; }
       coming = next;
       still = performance.now();
@@ -290,7 +425,12 @@ function stage(box: HTMLElement, bodies: Record<"me" | "rival", Body>, clock: ()
       orbit.dispose();
       clean();
       circle.dispose();
+      cyan.dispose();
+      if (world.background instanceof THREE.Texture) world.background.dispose();
+      people.forEach(p => p.body.group.skeleton.dispose());
       world.traverse(o => {
+        if (o instanceof THREE.DirectionalLight) o.shadow.dispose();
+        if (o instanceof THREE.Mesh) o.material.map?.dispose();
         if (o instanceof THREE.Mesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); }
       });
       renderer.dispose();
@@ -307,21 +447,27 @@ interface Props {
   flow?: boolean;
   /** Called when the rally ends. Without it the rally repeats. */
   onEnd?: () => void;
+  bodiesReady?: boolean; ready?: boolean;
   spins?: Scenes["spins"];
 }
 
-export function Scene3D({ id, rally, video, next, flow = false, onEnd, spins }: Props) {
+export function Scene3D({ id, rally, video, next, flow = false, onEnd, spins, bodiesReady, ready }: Props) {
   const holder = useRef<HTMLDivElement>(null);
   const [scene, setScene] = useState<Scene>();
   /** The rally whose players are already in place, so that it can start. */
   const [placed, setPlaced] = useState<Scene>();
-  const [bodies, setBodies] = useState<Record<"me" | "rival", Body>>();
+  const [installed, setInstalled] = useState(false);
+  const [players, setPlayers] = useState(false);
+  const available = installed && !!(scene?.players.near || scene?.players.far);
+  const canShowPlayers = installed && (Boolean(ready) || !!(scene?.players.near || scene?.players.far));
+  const visible = useRef(false);
+  visible.current = players && available;
   const [error, setError] = useState("");
-  const [view, setView] = useState<View>("Lado");
+  const [view, setView] = useState<View>("3/4 limpio");
   const [slow, setSlow] = useState(false);
   const [hit, setHit] = useState(-1);
   const chosen = useRef(view);
-  chosen.current = view;
+  chosen.current = !visible.current && (view === "Tus ojos" || view === "Rival") ? "3/4 limpio" : view;
   const playing = useRef<Scene>();
   playing.current = placed === scene ? scene : undefined;
   const hallway = useRef<ReturnType<typeof stage>>();
@@ -329,6 +475,7 @@ export function Scene3D({ id, rally, video, next, flow = false, onEnd, spins }: 
   useClip(video, !flow && scene && placed === scene ? { from: scene.start, to: scene.end - .05, rate: slow ? .35 : 1, onEnd } : undefined);
   const shots = useMemo(() => scene ? describe(scene) : [], [scene]);
 
+  const wantPlayers = Boolean(ready && players);
   useEffect(() => {
     let current = true;
     const kept = loaded.current;
@@ -339,7 +486,12 @@ export function Scene3D({ id, rally, video, next, flow = false, onEnd, spins }: 
       return found;
     };
     setError("");
+    const cached = kept.has(rally);
     load(rally).then(async found => {
+      if (current && cached && wantPlayers && found.quality !== "gap" && !found.players.near && !found.players.far) {
+        kept.delete(rally);
+        found = await load(rally).catch(() => found);
+      }
       if (!current) return;
       setScene(found);
       const v = video.current as SheetClock | null;
@@ -353,26 +505,34 @@ export function Scene3D({ id, rally, video, next, flow = false, onEnd, spins }: 
     }).catch(e => { if (current) setError(String(e)); });
     for (const n of kept.keys()) if (n !== rally && n !== next) kept.delete(n);
     return () => { current = false; };
-  }, [id, rally, next, flow, video]);
-  // The players are the same all along the match.
-  useEffect(() => { api.bodies(id).then(setBodies, e => setError(String(e))); }, [id]);
-
+  }, [id, rally, next, flow, video, wantPlayers]);
   useEffect(() => {
-    if (!bodies || !holder.current) return;
+    if (!holder.current) return;
     try {
-      hallway.current = stage(holder.current, bodies, () => {
+      hallway.current = stage(holder.current, () => visible.current, () => {
         const v = video.current, on = playing.current;
         if (!v || !on || v.currentTime < on.start - .3 || v.currentTime > on.end + .3) return;
         return { time: v.currentTime, rate: v.paused || v.seeking ? 0 : v.playbackRate };
       }, () => chosen.current, setHit);
     } catch { setError("Este navegador no puede mostrar 3D."); }
     return () => { hallway.current?.close(); hallway.current = undefined; };
-  }, [bodies, video]);
+  }, [video]);
+
+  useEffect(() => {
+    if (bodiesReady === false || installed) return;
+    let current = true;
+    api.bodies(id).then(bodies => {
+      if (!current || !hallway.current) return;
+      hallway.current.install(bodies);
+      setInstalled(true);
+    }).catch(() => undefined);
+    return () => { current = false; };
+  }, [id, bodiesReady, installed]);
 
   const leads = useRef(flow);
   leads.current = flow;
   useEffect(() => {
-    if (!scene || !bodies || !hallway.current) return;
+    if (!scene || !hallway.current) return;
     const wait = hallway.current.show(scene, leads.current);
     if (!wait || leads.current) { setPlaced(scene); return; }
     // Meanwhile, the video gets ready too.
@@ -380,7 +540,7 @@ export function Scene3D({ id, rally, video, next, flow = false, onEnd, spins }: 
     // It takes a moment to start, which overlaps with the last steps.
     const timer = window.setTimeout(() => setPlaced(scene), wait - 350);
     return () => window.clearTimeout(timer);
-  }, [scene, bodies, video]);
+  }, [scene, video]);
 
   useEffect(() => {
     if (flow && video.current) video.current.playbackRate = slow ? .35 : 1;
@@ -396,7 +556,14 @@ export function Scene3D({ id, rally, video, next, flow = false, onEnd, spins }: 
       {spin && <> · <strong>{spinNames[spin]}</strong></>}
       {shot.over !== null && <> · pasa {Math.max(0, Math.round(shot.over))} cm sobre la red</>}
     </> : scene?.quality === "gap" ? "Entre jugadas" : "Lanzamiento del saque"}</p>
-    <div className="views">{views.map(name => <button key={name} aria-pressed={view === name}
+    <div className="views scene-style">
+      <button aria-pressed={!visible.current} onClick={() => {
+        setPlayers(false);
+        if (view === "Tus ojos" || view === "Rival") setView("3/4 limpio");
+      }}>Solo bola</button>
+      <button disabled={!canShowPlayers} aria-pressed={visible.current} onClick={() => setPlayers(true)}>Con jugadores</button>
+    </div>
+    <div className="views">{views.filter(name => visible.current || (name !== "Tus ojos" && name !== "Rival")).map(name => <button key={name} aria-pressed={chosen.current === name}
       onClick={() => { hallway.current?.reset(); setView(name); }}>{name}</button>)}</div>
     <button aria-pressed={slow} onClick={() => setSlow(!slow)}>Cámara lenta</button>
     <details><summary>Cómo se lee</summary><p className="muted small">En «Arriba» y «Lado» gira la escena con un dedo y acércala con dos.

@@ -740,9 +740,9 @@ def _render_clip_with_overlay(
                             overlay.draw_ball_trail(resume_bgr, ov, t_abs)
                         assert enter_frame is not None
                         fh, fw = enter_frame.shape[:2]
-                        backdrop = scene3d.make_studio_backdrop(fw, fh)
+                        backdrop = scene3d.make_video_backdrop(enter_frame, fw, fh)
                         sc = bullet_plan.scene
-                        bodies = bullet_plan.bodies
+                        bodies = bullet_plan.bodies if bullet_plan.style == "players" else None
                         p0, f0, fov0 = scene3d.orbit_camera_pose(sc["camera"], 0.0)
 
                         # Phase 1: seamless crossfade from real video into exact aligned 3D world
@@ -778,7 +778,9 @@ def _render_clip_with_overlay(
                                 + (bullet_plan.t_resume - bullet_plan.t_enter) * u
                             )
                             pos, fwd, fov = scene3d.orbit_camera_pose(
-                                sc["camera"], u, bullet_plan.orbit_deg
+                                sc["camera"], u, bullet_plan.orbit_deg,
+                                camera_mode=bullet_plan.camera_mode, scene=sc,
+                                t_scene=t_sc, aspect=fw / fh,
                             )
                             img3d = scene3d.render_3d_frame(
                                 sc, bodies, t_sc, pos, fwd, fov, fw, fh, backdrop
@@ -1122,6 +1124,9 @@ def _select_bullet_plan(
     scenes_dir: Path | None,
     clips: list[ExportClip],
     report: dict,
+    *,
+    style_3d: str = "ball",
+    camera_3d: str = "orbit",
 ) -> scene3d.BulletTimePlan | None:
     if scenes_dir is None or not scenes_dir.is_dir():
         return None
@@ -1136,6 +1141,8 @@ def _select_bullet_plan(
             [c.rally_index for c in clips],
             clip_bounds,
             shots_by_rally,
+            style=style_3d,
+            camera_mode=camera_3d,
         )
     except Exception:  # noqa: BLE001
         logger.warning("Could not build 3D Bullet-Time plan from %s", scenes_dir, exc_info=True)
@@ -1152,6 +1159,8 @@ def build_match_video(
     show_score: bool = True,
     show_trail: bool = False,
     show_3d: bool = False,
+    style_3d: str = "ball",
+    camera_3d: str = "orbit",
     overlays: dict[int, overlay.RallyOverlay] | None = None,
     scenes_dir: Path | None = None,
     progress: Callable[[float, str], None] | None = None,
@@ -1162,7 +1171,13 @@ def build_match_video(
     """Cut all real points of a match and composite a live TV scorebug into a shareable MP4."""
     width, height, duration, has_audio = _probe_video(source)
     clips = timeline_of(report, duration, show_score=show_score)
-    bullet_plan = _select_bullet_plan(scenes_dir, clips, report) if show_3d else None
+    bullet_plan = (
+        _select_bullet_plan(
+            scenes_dir, clips, report, style_3d=style_3d, camera_3d=camera_3d
+        )
+        if show_3d
+        else None
+    )
     return _render_clips(
         source,
         clips,
@@ -1196,6 +1211,8 @@ def build_highlights_video(
     vertical: bool = False,
     show_trail: bool = False,
     show_3d: bool = False,
+    style_3d: str = "ball",
+    camera_3d: str = "orbit",
     overlays: dict[int, overlay.RallyOverlay] | None = None,
     scenes_dir: Path | None = None,
     progress: Callable[[float, str], None] | None = None,
@@ -1211,7 +1228,13 @@ def build_highlights_video(
     chosen = [by_idx[item["rally"]] for item in ranked if item["rally"] in by_idx]
     if not chosen:
         raise ValueError("No hay jugadas válidas para exportar")
-    bullet_plan = _select_bullet_plan(scenes_dir, chosen, report) if show_3d else None
+    bullet_plan = (
+        _select_bullet_plan(
+            scenes_dir, chosen, report, style_3d=style_3d, camera_3d=camera_3d
+        )
+        if show_3d
+        else None
+    )
     return _render_clips(
         source,
         chosen,

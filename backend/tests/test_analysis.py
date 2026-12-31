@@ -490,3 +490,59 @@ def test_watcher_batches_uniform_poses_and_flushes_remainder(tmp_path, monkeypat
     # Uniform spacing <= 0.12 s everywhere so cut.edits_of() (< 0.25 s) always works.
     times = [s["time"] for s in skeletons]
     assert all(b - a < 0.25 for a, b in zip(times, times[1:], strict=False))
+
+
+def test_ball_only_scene_api_serves_from_plan_without_body_model(setup, monkeypatch):
+    app, _ = setup
+
+    def fake_teller(folder, config):
+        code = (
+            "import json, pathlib, sys; d = pathlib.Path(sys.argv[1]); "
+            "d.joinpath('story.json').write_text(json.dumps({'signature': sys.argv[2]}))"
+        )
+        return [sys.executable, "-c", code, str(folder), config["story"]]
+
+    def fake_planner(folder, config):
+        scene_obj = dict(
+            fps=30.0,
+            start=1.0,
+            end=3.0,
+            me="near",
+            quality="good",
+            ball=[[76.0, 137.0, 20.0]],
+            events=[],
+            flights=["seen"],
+            camera=dict(position=[76.0, 500.0, 140.0], forward=[0.0, -0.95, -0.3], fov=38.0),
+        )
+        index = dict(
+            signature=config["signature"],
+            rallies=[dict(rally=0, quality="good", time=1.2)],
+            gaps=[],
+            spins=dict(version=spin.VERSION, strokes=[]),
+        )
+        plan = dict(rallies=[dict(rally=0, scene=scene_obj)])
+        code = (
+            "import json, pathlib, sys; f = pathlib.Path(sys.argv[1]); f.mkdir(exist_ok=True); "
+            "f.joinpath('plan.json').write_text(sys.argv[3]); "
+            "f.joinpath('index.json').write_text(sys.argv[2])"
+        )
+        return [sys.executable, "-c", code, str(folder), json.dumps(index), json.dumps(plan)]
+
+    monkeypatch.setattr(worker, "teller", fake_teller)
+    monkeypatch.setattr(worker, "planner", fake_planner)
+
+    with TestClient(app) as client:
+        for _ in range(200):
+            found = client.get("/api/matches/m1/scenes").json()
+            if found.get("ball_ready") == [0] and found["state"] == "done":
+                break
+            time.sleep(0.05)
+        assert found["ball_ready"] == [0]
+        assert found["ready"] == []
+        assert found["bodies_ready"] is False
+        assert found["bodies_installed"] is False
+        # GET /scenes/0 serves the ball-only scene straight from plan.json
+        sc = client.get("/api/matches/m1/scenes/0")
+        assert sc.status_code == 200
+        assert sc.json()["players"] == {}
+        assert sc.json()["ball"] == [[76.0, 137.0, 20.0]]

@@ -26,7 +26,7 @@ export function Rallies3D({ id, video, gaps = true }: Props) {
     return () => { current = false; window.clearInterval(timer); };
   }, [id, finished]);
 
-  const rallies = useMemo(() => scenes?.rallies.filter(r => scenes.ready.includes(r.rally)) ?? [], [scenes]);
+  const rallies = useMemo(() => scenes?.rallies.filter(r => (scenes.ball_ready ?? scenes.ready).includes(r.rally)) ?? [], [scenes]);
   const points = useMemo(() => rallies.filter(r => r.point), [rallies]);
   /** Everything that can be shown, in the order in which it happened. */
   const parts = useMemo(() => [...rallies, ...scenes?.gaps.filter(g => scenes.ready.includes(g.rally)) ?? []]
@@ -97,7 +97,11 @@ export function Rallies3D({ id, video, gaps = true }: Props) {
       </div>
       {mode === "match" && !covered && <p className="doubt">{working ? "Este momento aún no está listo en 3D." : "Este momento no está en 3D."}</p>}
       {shown?.quality === "doubtful" && <p className="doubt">En esta jugada la bola se ve mal: tómala como orientativa.</p>}
-      <Scene3D id={id} rally={part} video={video} next={mode === "repeat" ? undefined : after} flow={mode === "match"} spins={scenes?.spins}
+      {shown && scenes && (!scenes.ready.includes(part) || scenes.bodies_ready === false) &&
+        <p className="muted small">{scenes.bodies_installed === false || scenes.state === "missing"
+          ? "Solo bola. Falta instalar el modelo de jugadores."
+          : working ? "Solo bola mientras se preparan los jugadores." : "Solo bola. Jugadores no disponibles."}</p>}
+      <Scene3D key={id} id={id} bodiesReady={scenes?.bodies_ready} ready={scenes?.ready.includes(part)} rally={part} video={video} next={mode === "repeat" ? undefined : after} flow={mode === "match"} spins={scenes?.spins}
         onEnd={mode === "rallies" && after !== undefined ? () => setChosen(after) : undefined}/>
     </>}
     {spins.some(s => s.spin) && <>
@@ -109,7 +113,7 @@ export function Rallies3D({ id, video, gaps = true }: Props) {
       <p className="muted small">Sale de cómo cae la bola. Sin contar los saques, y solo en los puntos que hay en 3D.</p>
     </>}
     {scenes?.state === "none" && <p className="muted">El 3D empieza solo en cuanto acabe el análisis del partido.</p>}
-    {scenes?.state === "missing" && <p className="muted">Falta instalar el modelo de los cuerpos en el ordenador.</p>}
+    {!shown && scenes?.state === "missing" && <p className="muted">Falta instalar el modelo de los cuerpos en el ordenador.</p>}
     {finished && !rallies.length && <p className="muted">Este partido no tiene jugadas en 3D.</p>}
     {missing > 0 && finished && <p className="muted small">
       {missing === 1 ? "En 1 jugada no se distinguía bien la bola" : `En ${missing} jugadas no se distinguía bien la bola`}: ahí solo se mueven los jugadores.</p>}

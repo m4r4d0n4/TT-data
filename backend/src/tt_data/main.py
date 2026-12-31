@@ -301,11 +301,14 @@ def create_app(
         def untold() -> bool:
             return story.read(folder.parent, config["story"]) is None
 
+        def planned() -> bool:
+            return scenes_pending(match_id, folder, wanted) is not None
+
         def drawn() -> bool:
             left = scenes_pending(match_id, folder, wanted)
             return left == [] and not loose_rackets(folder)
 
-        if not untold() and (not full or drawn()):
+        if not untold() and (drawn() if full else planned()):
             return None
 
         def check() -> None:
@@ -343,12 +346,12 @@ def create_app(
                     with suppress(worker.Postponed):
                         worker.run(command, check, analysing, progress, message="Siguiendo la bola")
                     continue
-                if not full:
-                    return {}
                 if untold_matches - {match_id}:
                     return later()
                 left = scenes_pending(match_id, folder, wanted)
-                rackets = loose_rackets(folder)
+                if not full and left is not None:
+                    return {}
+                rackets = loose_rackets(folder) if full else []
                 if left == [] and not rackets:
                     return {}
                 match = store.get_match(match_id)
@@ -754,6 +757,8 @@ def create_app(
                 show_score=req.show_score,
                 show_trail=req.show_trail,
                 show_3d=req.show_3d,
+                style_3d=req.style_3d,
+                camera_3d=req.camera_3d,
                 overlays=overlays,
                 scenes_dir=scenes_dir,
                 progress=progress,
@@ -872,6 +877,8 @@ def create_app(
                 vertical=req.vertical,
                 show_trail=req.show_trail,
                 show_3d=req.show_3d,
+                style_3d=req.style_3d,
+                camera_3d=req.camera_3d,
                 overlays=overlays,
                 scenes_dir=scenes_dir,
                 progress=progress,
@@ -1341,30 +1348,48 @@ def create_app(
         """Rallies in 3D, the ones still to come and why the rest are not possible."""
         from tt_data.pipeline import scenes as scenes_mod
 
-        nothing = dict(rallies=[], gaps=[], spins=[], ready=[], pending=0, state="none")
+        nothing = dict(
+            rallies=[],
+            gaps=[],
+            spins=[],
+            ready=[],
+            ball_ready=[],
+            bodies_ready=False,
+            bodies_installed=False,
+            pending=0,
+            state="none",
+        )
         given = scenes_input(match_id)
         if not given:
             return nothing
         folder, config = given
+        installed = (body_model / "ready").exists()
         index = scenes_mod.read(folder, config["signature"])
         with analysis_lock:
             job = builds.get(build_jobs.get(match_id, ("", ""))[0])
         busy = bool(job and job.status in ("queued", "running"))
         state = "working" if busy else "failed" if job and job.status == "failed" else "done"
         if index is None:
-            installed = (body_model / "ready").exists()
-            return nothing | dict(state="missing" if not installed else state if job else "none")
+            return nothing | dict(
+                bodies_installed=installed,
+                state="missing" if not installed else state if job else "none",
+            )
         others = not_points(match_id)
         include_gaps = get_match_or_404(match_id).scenes_gaps
         left = scenes_mod.pending(folder, index, others, include_gaps=include_gaps)
         ready = sorted(scenes_mod.finished(folder))
+        ball_ready = scenes_mod.ball_ready(index)
+        bodies_ready = (folder / "bodies.json").is_file()
         rallies = [r | dict(point=r["rally"] not in others) for r in index["rallies"]]
         return dict(
             rallies=rallies,
             gaps=index["gaps"],
             spins=index.get("spins", {}).get("strokes", []),
             ready=ready,
-            pending=len(left),
+            ball_ready=ball_ready,
+            bodies_ready=bodies_ready,
+            bodies_installed=installed,
+            pending=len(left) if installed else 0,
             state=state,
         )
 
@@ -1379,8 +1404,17 @@ def create_app(
         return scene_file(match_id, "bodies")
 
     @app.get("/api/matches/{match_id}/scenes/{rally}")
-    def scene(match_id: str, rally: int) -> FileResponse:
-        return scene_file(match_id, str(rally))
+    def scene(match_id: str, rally: int):
+        from tt_data.pipeline import scenes as scenes_mod
+
+        folder = analysis_input(match_id)[1].with_name("scenes")
+        file = folder / f"{rally}.json"
+        if file.is_file():
+            return FileResponse(file, media_type="application/json")
+        ball = scenes_mod.ball_scene(folder, rally)
+        if ball is not None:
+            return ball
+        raise HTTPException(404, "Esa jugada no está en 3D")
 
     @app.get("/api/matches/{match_id}/playback")
     def playback(match_id: str, block: int = Query(ge=0)) -> dict:

@@ -288,6 +288,8 @@ class ExportMatchRequest(BaseModel):
     show_score: bool = True
     show_trail: bool = False
     show_3d: bool = False
+    style_3d: Literal["ball", "players"] = "ball"
+    camera_3d: Literal["orbit", "follow"] = "orbit"
 
 
 class ExportHighlightsRequest(BaseModel):
@@ -298,6 +300,8 @@ class ExportHighlightsRequest(BaseModel):
     show_score: bool = True
     show_trail: bool = True
     show_3d: bool = True
+    style_3d: Literal["ball", "players"] = "ball"
+    camera_3d: Literal["orbit", "follow"] = "orbit"
     top_n: int = Field(default=8, ge=3, le=20)
     only_won: bool = True
     vertical: bool = False

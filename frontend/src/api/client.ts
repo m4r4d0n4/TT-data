@@ -313,6 +313,9 @@ export interface Scenes {
   /** Spin of each stroke but the serves; null when it cannot be told. */
   spins: { rally: number; time: number; mine: boolean; spin: Spin | null }[];
   ready: number[];
+  ball_ready?: number[];
+  bodies_ready?: boolean;
+  bodies_installed?: boolean;
   pending: number;
   state: "none" | "missing" | "working" | "failed" | "done";
 }
@@ -529,6 +532,8 @@ export const api = {
       show_score: boolean;
       show_trail: boolean;
       show_3d: boolean;
+      style_3d?: "ball" | "players";
+      camera_3d?: "orbit" | "follow";
     },
   ) => request<JobStatus>("POST", `/api/matches/${id}/export`, body),
   exportMatchStatus: (id: string) =>
@@ -547,6 +552,8 @@ export const api = {
       show_score: boolean;
       show_trail: boolean;
       show_3d: boolean;
+      style_3d?: "ball" | "players";
+      camera_3d?: "orbit" | "follow";
       top_n: number;
       only_won: boolean;
       vertical: boolean;
