@@ -1,6 +1,6 @@
 [project]
 name = "tt-data"
-version = "0.1.0"
+version = "0.2.0"
 description = "Análisis local de partidos de tenis de mesa desde vídeo de YouTube"
 requires-python = ">=3.12"
 dependencies = [

@@ -26,10 +26,11 @@ TT-data turns raw tripod or tournament recordings into automatic match stats, fu
 - **Rally cutting & dead-time skip:** Separates points automatically (setting aside warm-up and dead balls without deleting them) and lets you watch matches in *"Rallies only"* mode.
 - **Ball tracking (including hidden segments):** Tracks the ball in 2D/3D, reconstructs trajectories when occluded behind a player, and projects every bounce and miss onto official ITTF table coordinates (`274 × 152.5 cm`).
 - **Actionable match insights:**
-  - **Match takeaways:** Highlights what works (serve, return, long rallies, reliable strokes) and what costs you points, with 1-click video playback of those rallies.
+  - **What to work on first:** Ranks up to 3 concrete match priorities by excess points lost (avoiding small-sample noise) plus 1 key strength, each with 1-click clip review.
+  - **Serve, receive & 3rd ball tactics:** Compact 3-row summary in Overview plus full breakdowns by depth, placement, spin, direct serve winners/faults, and 3rd-ball attacks in Detail.
   - **Full-court shot & miss map:** See every ball that lands in, hits the net, or goes wide/long from your perspective, plus which incoming opponent balls you miss most by zone, speed, and 3D spin (including serves, estimated from flight/bounce physics and optional pose kinematics).
   - **Cross-match trends & evolution (beta):** Aggregate your toughest incoming ball types across multiple matches and track match-to-match evolution (serve/return win %, forehand/backhand misses, games, and rally length) directly from the home page.
-  - **One-click MP4 clip reels:** Export any filtered rally list (e.g. *backspin serve misses*, *long rallies lost*, or *all points won*) as a single shareable `.mp4` video.
+  - **Condensed match & Best Rallies Reels (MP4):** Export the full match with all dead time cut out, or automatically generate a **Best Rallies Reel** (Top 5/8/12 rallies in **16:9 landscape** or **9:16 vertical Reels/Shorts** with blurred backdrop), complete with a live TV broadcast scoreboard and serve indicator dot—plus 1-click clip reels from any filtered playlist.
   - **Stroke breakdown & review:** Forehand, backhand, and serve counts with automatic left-handed opponent detection and quick slow-motion correction.
 - **Optional 3D replays:** Rebuilds rallies in interactive Three.js 3D (video, first-person, opponent, top, and side views) with fitted 3D bodies, rackets, and spin estimation. Includes a **Fast 3D (rallies only)** toggle that skips between-point walks to cut processing time nearly in half.
 - **Bilingual & mobile-friendly:** Built-in English and Spanish UI with inline canvas playback that works cleanly on phones as well as desktop.
