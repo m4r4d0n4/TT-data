@@ -408,6 +408,7 @@ export const en: Record<string, string> = {
   "Recorta todos los tiempos muertos y monta un MP4 continuo con el marcador TV y la bolita de saque abajo a la izquierda.": "Cuts all dead time into one continuous MP4 with a TV scoreboard and serve dot in the bottom-left corner.",
   "Tu nombre": "Your name",
   "Incluir marcador TV y saque": "Include TV scoreboard & serve",
+  "Incluir estela de bola, km/h y efecto": "Include ball trail, km/h & spin",
   "Marca quién gana los puntos para incluir el marcador.": "Mark point winners to include the scoreboard.",
   "Generando vídeo…": "Rendering video…",
   "Volver a generar vídeo": "Render video again",

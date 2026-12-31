@@ -26,6 +26,8 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
   const [playerName, setPlayerName] = useState(() => translate("Tú"));
   const [rivalName, setRivalName] = useState(() => translate("Rival"));
   const [showScore, setShowScore] = useState(hasWinners);
+  const [showTrailReel, setShowTrailReel] = useState(true);
+  const [showTrailFull, setShowTrailFull] = useState(false);
 
   // Best-rallies reel options
   const [topN, setTopN] = useState<5 | 8 | 12>(8);
@@ -135,6 +137,7 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
           player_name: playerName.trim() || translate("Tú"),
           rival_name: rivalName.trim() || translate("Rival"),
           show_score: hasWinners && showScore,
+          show_trail: showTrailReel,
           top_n: topN,
           only_won: hasMyWins && onlyWon,
           vertical,
@@ -145,6 +148,7 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
           player_name: playerName.trim() || translate("Tú"),
           rival_name: rivalName.trim() || translate("Rival"),
           show_score: hasWinners && showScore,
+          show_trail: showTrailFull,
         });
         setFullJob(created);
       }
@@ -315,6 +319,19 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
             onChange={e => setShowScore(e.target.checked)}
           />{" "}
           Incluir marcador TV y saque
+        </label>
+        <label className="export-check">
+          <input
+            type="checkbox"
+            checked={mode === "highlights" ? showTrailReel : showTrailFull}
+            disabled={!!active || busy}
+            onChange={e =>
+              mode === "highlights"
+                ? setShowTrailReel(e.target.checked)
+                : setShowTrailFull(e.target.checked)
+            }
+          />{" "}
+          Incluir estela de bola, km/h y efecto
         </label>
         {!hasWinners && (
           <p className="muted small">

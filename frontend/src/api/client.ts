@@ -389,7 +389,7 @@ export const api = {
     downloadBlob(`/api/matches/${id}/reel`, { title, clips }, "jugadas.mp4"),
   startExportMatch: (
     id: string,
-    body: { player_name: string; rival_name: string; show_score: boolean },
+    body: { player_name: string; rival_name: string; show_score: boolean; show_trail: boolean },
   ) => request<JobStatus>("POST", `/api/matches/${id}/export`, body),
   exportMatchStatus: (id: string) =>
     request<ExportMatchStatus>("GET", `/api/matches/${id}/export/status`),
@@ -405,6 +405,7 @@ export const api = {
       player_name: string;
       rival_name: string;
       show_score: boolean;
+      show_trail: boolean;
       top_n: number;
       only_won: boolean;
       vertical: boolean;
