@@ -230,3 +230,94 @@ def test_balanced_match_produces_no_forced_focus_and_small_sample_caps_to_one():
     out_small = insights.summarize(small, None)
     assert len(out_small["focus"]) == 1
     assert out_small["focus"][0]["confidence"] == "hint"
+    assert out_small["spin_response"] is None
+
+
+def test_spin_response_counts_lifts_pushes_unique_rally_wins_and_notes():
+    rallies = []
+    shots = []
+
+    # 8 rallies where rival sends backspin and I lift (top) -> win 7 of 8 (88%).
+    for i in range(8):
+        rallies.append(_rally(winner="me" if i < 7 else "rival", serving=False, strokes=4))
+        shots.append(_shot(i, False, "forehand", spin="back", ends="in"))
+        shots.append(
+            _shot(
+                i,
+                True,
+                "forehand" if i < 5 else "backhand",
+                spin="top",
+                ends="in",
+            )
+        )
+
+    # 10 rallies where rival sends 2 backspin balls and I push both (20 pushes, 10 unique rallies)
+    # -> win 4 of 10 (40%). Also add a rival error (ends="out") that must NOT be counted!
+    for k in range(10):
+        ri = 8 + k
+        rallies.append(_rally(winner="me" if k < 4 else "rival", serving=False, strokes=6))
+        for _ in range(2):
+            shots.append(_shot(ri, False, "backhand", spin="back", ends="in"))
+            shots.append(_shot(ri, True, "backhand", spin="back", ends="in"))
+        shots.append(_shot(ri, False, "forehand", spin="back", ends="out"))
+
+    # 6 backspin balls missed into the net + 1 out + 1 no-touch terminal winner
+    for k in range(8):
+        ri = 18 + k
+        rallies.append(_rally(winner="rival", serving=False, strokes=2))
+        if k < 6:
+            shots.append(_shot(ri, False, "forehand", spin="back", ends="in"))
+            shots.append(_shot(ri, True, "backhand", ends="net"))
+        elif k == 6:
+            shots.append(_shot(ri, False, "forehand", spin="back", ends="in"))
+            shots.append(_shot(ri, True, "forehand", ends="out"))
+        else:
+            shots.append(_shot(ri, False, "forehand", spin="back", ends="in", last=True))
+
+    # 8 topspin balls answered with topspin (win 6 of 8 = 75%)
+    for k in range(8):
+        ri = 26 + k
+        rallies.append(_rally(winner="me" if k < 6 else "rival", serving=True, strokes=4))
+        shots.append(_shot(ri, False, "forehand", spin="top", ends="in"))
+        shots.append(_shot(ri, True, "forehand", spin="top", ends="in"))
+
+    out = insights.summarize(rallies, shots)
+    sr = out["spin_response"]
+    assert sr is not None
+
+    vb = sr["vs_back"]
+    # 8 lifts + 20 pushes + 8 misses = 36 faced (the 10 rival "out" shots are ignored!)
+    assert vb["n"] == 36
+    assert vb["top"]["n"] == 8
+    assert vb["top"]["rallies_won"] == 7
+    assert vb["top"]["rallies_scored"] == 8
+    assert vb["top"]["by_kind"] == {"forehand": 5, "backhand": 3}
+
+    assert vb["back"]["n"] == 20
+    assert len(vb["back"]["rallies"]) == 10
+    assert vb["pure_back_won"] == 4
+    assert vb["pure_back_scored"] == 10
+
+    assert vb["miss"]["n"] == 8
+    assert vb["miss"]["net"] == 6
+    assert vb["miss"]["out"] == 1
+    assert vb["miss"]["no_touch"] == 1
+
+    vt = sr["vs_top"]
+    assert vt["n"] == 8
+    assert vt["top"]["n"] == 8
+    assert vt["top"]["rallies_won"] == 6
+
+    note_ids = [n["id"] for n in sr["notes"]]
+    assert "back_lift_wins" in note_ids
+    assert "back_miss_net" in note_ids
+    assert len(sr["notes"]) <= 3
+
+
+def test_spin_response_returns_none_when_fewer_than_five_labeled_balls():
+    rallies = [_rally(winner="me") for _ in range(3)]
+    shots = [
+        _shot(0, False, "forehand", spin="back", ends="in"),
+        _shot(0, True, "backhand", spin="back", ends="in"),
+    ]
+    assert insights.spin_response_of(rallies, shots) is None

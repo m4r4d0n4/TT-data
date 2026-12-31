@@ -258,3 +258,99 @@ def test_export_report_pdf_endpoint(tmp_path, monkeypatch):
         assert res_anon.status_code == 200
         assert "informe-partido.pdf" in res_anon.headers.get("content-disposition", "")
         assert b"Juan" not in res_anon.content
+
+
+def test_build_match_pdf_renders_spin_response_panel_es_and_en():
+    rep = _sample_report()
+    rep["spin_response"] = dict(
+        vs_back=dict(
+            n=20,
+            top=dict(
+                n=6,
+                rallies=[0, 2],
+                rallies_won=5,
+                rallies_scored=6,
+                by_kind=dict(forehand=4, backhand=2),
+            ),
+            back=dict(
+                n=10,
+                rallies=[1],
+                rallies_won=5,
+                rallies_scored=10,
+                by_kind=dict(forehand=2, backhand=8),
+            ),
+            miss=dict(n=4, rallies=[1], rallies_won=0, rallies_scored=4, net=3, out=1, no_touch=0),
+            other=dict(n=0, rallies=[], rallies_won=0, rallies_scored=0),
+            pure_back_won=5,
+            pure_back_scored=10,
+        ),
+        vs_top=dict(
+            n=10,
+            top=dict(
+                n=7,
+                rallies=[0],
+                rallies_won=6,
+                rallies_scored=7,
+                by_kind=dict(forehand=5, backhand=2),
+            ),
+            back=dict(
+                n=1,
+                rallies=[1],
+                rallies_won=0,
+                rallies_scored=1,
+                by_kind=dict(forehand=0, backhand=1),
+            ),
+            miss=dict(n=2, rallies=[1], rallies_won=0, rallies_scored=2, net=1, out=1, no_touch=0),
+            other=dict(n=0, rallies=[], rallies_won=0, rallies_scored=0),
+            pure_back_won=0,
+            pure_back_scored=1,
+        ),
+        notes=[
+            dict(
+                id="back_lift_wins",
+                lift_won=5,
+                lift_scored=6,
+                lift_pct=83,
+                push_won=5,
+                push_scored=10,
+                push_pct=50,
+            ),
+            dict(id="top_solid", won=6, scored=7, pct=86),
+        ],
+    )
+    for lang in ("es", "en"):
+        pdf_bytes = pdf_report.build_match_pdf(rep, match_name="Liga", lang=lang)
+        assert pdf_bytes.startswith(b"%PDF-")
+        assert len(pdf_bytes) > 15_000
+
+
+def test_spin_response_panel_handles_extreme_ratios_and_partial_data():
+    for top_n, back_n, miss_n in (
+        (1, 200, 1),
+        (200, 1, 1),
+        (1, 1000, 1),
+        (5, 0, 0),
+        (0, 5, 0),
+    ):
+        rep = _sample_report()
+        rep["spin_response"] = dict(
+            vs_back=dict(
+                n=top_n + back_n + miss_n,
+                top=dict(n=top_n, rallies=[0], rallies_won=1, rallies_scored=1),
+                back=dict(n=back_n, rallies=[1], rallies_won=1, rallies_scored=1),
+                miss=dict(n=miss_n, rallies=[1], net=miss_n, out=0, no_touch=0),
+                pure_back_won=1,
+                pure_back_scored=1,
+            ),
+            # Partial vs_top with n < 5 and missing optional keys must degrade cleanly.
+            vs_top=dict(n=2),
+            notes=[],
+        )
+        pdf_bytes = pdf_report.build_match_pdf(rep, match_name="Extremo", lang="es")
+        assert pdf_bytes.startswith(b"%PDF-")
+
+    # Explicit spin_response=None must not recompute and must cleanly render heatmap fallback.
+    rep_none = _sample_report()
+    rep_none["spin_response"] = None
+    pdf_none = pdf_report.build_match_pdf(rep_none, match_name="SinSpin", lang="en")
+    assert pdf_none.startswith(b"%PDF-")

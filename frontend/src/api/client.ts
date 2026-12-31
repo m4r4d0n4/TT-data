@@ -213,6 +213,41 @@ export interface FocusItem {
 }
 export type FocusStatus = "ok" | "balanced" | "no_score" | "few_points";
 
+export interface SpinResponseBucket {
+  n: number;
+  rallies: number[];
+  rallies_won: number;
+  rallies_scored: number;
+  by_kind?: { forehand: number; backhand: number };
+}
+export interface SpinResponseMiss {
+  n: number;
+  rallies: number[];
+  rallies_won: number;
+  rallies_scored: number;
+  net: number;
+  out: number;
+  no_touch: number;
+}
+export interface SpinResponseGroup {
+  n: number;
+  top: SpinResponseBucket;
+  back: SpinResponseBucket;
+  miss: SpinResponseMiss;
+  other: SpinResponseBucket;
+  pure_back_won: number;
+  pure_back_scored: number;
+}
+export interface SpinResponseNote {
+  id: string;
+  [key: string]: string | number;
+}
+export interface SpinResponse {
+  vs_back: SpinResponseGroup;
+  vs_top: SpinResponseGroup;
+  notes: SpinResponseNote[];
+}
+
 export interface MatchReport {
   /** Null until the ball has been followed; then ``following`` tells how far it has got. */
   shots: Shot[] | null;
@@ -224,6 +259,7 @@ export interface MatchReport {
   left: "near" | "far";
   confirmed: boolean;
   opening?: MatchOpening;
+  spin_response?: SpinResponse | null;
   focus?: FocusItem[];
   strength?: FocusItem | null;
   focus_status?: FocusStatus;
