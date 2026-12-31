@@ -30,7 +30,7 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
   const [showTrailFull, setShowTrailFull] = useState(false);
   const [show3DReel, setShow3DReel] = useState(true);
   const [show3DFull, setShow3DFull] = useState(false);
-  const [style, setStyle] = useState<"ball" | "players">("ball");
+  const [style, setStyle] = useState<"ball" | "players">("players");
   const [camera, setCamera] = useState<"orbit" | "follow">("orbit");
   const [anonymizePdf, setAnonymizePdf] = useState(false);
 

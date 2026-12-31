@@ -827,6 +827,11 @@ body:has(.live.wide) { overflow: hidden; }
 .spin-note-row p { flex: 1 1 220px; }
 .spin-note-train { white-space: nowrap; font-weight: 600; }
 
+.export-3d-rally { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
+.export-3d-rally > summary { font-weight: 600; cursor: pointer; }
+.export-3d-body { display: grid; gap: 10px; margin-top: 10px; }
+.export-3d-body p { margin: 0; }
+
 .export-3d { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0; }
 .export-3d label { display: grid; gap: 4px; font-size: .9rem; }
 .export-3d select { padding: 7px; border-radius: 8px; }

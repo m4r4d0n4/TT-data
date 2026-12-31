@@ -562,6 +562,45 @@ export const api = {
   exportHighlightsStatus: (id: string) =>
     request<ExportMatchStatus>("GET", `/api/matches/${id}/highlights/status`),
   exportHighlightsUrl: (id: string) => `/api/matches/${id}/highlights/download`,
+  download3DRallyClip: async (
+    id: string,
+    rally: number,
+    body: {
+      vertical: boolean;
+      camera_mode: "cinematic" | "wide" | "follow";
+      show_speed: boolean;
+      slow_mo: boolean;
+      include_players: boolean;
+    },
+  ) => {
+    const res = await fetch(`/api/matches/${id}/scenes/${rally}/export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      let detail = `Error ${res.status}`;
+      try {
+        const data = await res.json();
+        detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+      } catch {
+        // non-json error body
+      }
+      throw new ApiError(res.status, detail);
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get("content-disposition") ?? "";
+    const match = disp.match(/filename="?([^";]+)"?/i);
+    const filename = match?.[1] || `jugada-${rally + 1}-3d.mp4`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
   matchFrameUrl: (id: string, t: number, w?: number) =>
     `/api/matches/${id}/frame?t=${t.toFixed(2)}${w ? `&w=${w}` : ""}`,
   findTable: (id: string) =>

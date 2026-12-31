@@ -29,6 +29,7 @@ from tt_data.models import (
     CreateSourceRequest,
     CreateSourceResponse,
     DetectedPerson,
+    Export3DRallyRequest,
     ExportHighlightsRequest,
     ExportMatchRequest,
     ExportPdfRequest,
@@ -1415,6 +1416,55 @@ def create_app(
         if ball is not None:
             return ball
         raise HTTPException(404, "Esa jugada no está en 3D")
+
+    @app.post("/api/matches/{match_id}/scenes/{rally}/export")
+    def export_3d_rally(match_id: str, rally: int, req: Export3DRallyRequest) -> FileResponse:
+        """Render a full standalone 3D Hawk-Eye MP4 clip of one rally (with optional km/h ring)."""
+        from tt_data.pipeline import broadcast
+
+        match = get_match_or_404(match_id)
+        video = ready_match_video(match_id)
+        scenes_dir = store.match_dir(match_id) / "scenes"
+        if not scenes_dir.is_dir():
+            raise HTTPException(404, "Esa jugada no está en 3D")
+        if not reel_sem.acquire(timeout=1.0):
+            raise HTTPException(
+                429, "Ya se están preparando otros vídeos. Espera unos segundos."
+            )
+        reel_root = settings.data_dir / "tmp_reels"
+        reel_root.mkdir(parents=True, exist_ok=True)
+        tmp_dir = Path(tempfile.mkdtemp(prefix="tt-3dclip-", dir=reel_root))
+        out_path = tmp_dir / "rally_3d.mp4"
+        try:
+            broadcast.build_3d_rally_video(
+                video,
+                scenes_dir,
+                rally,
+                out_path,
+                vertical=req.vertical,
+                camera_mode=req.camera_mode,
+                show_speed=req.show_speed,
+                slow_mo=req.slow_mo,
+                include_players=req.include_players,
+                tmp_root=reel_root,
+            )
+        except ValueError as exc:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise HTTPException(404, str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            logger.warning(
+                "3D rally clip export failed for %s rally %s", match_id, rally, exc_info=True
+            )
+            raise HTTPException(500, "No se pudo generar el vídeo") from exc
+        finally:
+            reel_sem.release()
+        return FileResponse(
+            out_path,
+            media_type="video/mp4",
+            filename=broadcast.rally_3d_filename(match.name, rally, vertical=req.vertical),
+            background=BackgroundTask(shutil.rmtree, tmp_dir, True),
+        )
 
     @app.get("/api/matches/{match_id}/playback")
     def playback(match_id: str, block: int = Query(ge=0)) -> dict:
