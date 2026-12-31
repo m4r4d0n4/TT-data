@@ -489,7 +489,7 @@ def test_overlay_3d_story_projection_skips_wrong_segments_and_behind_camera():
     assert int(np.count_nonzero(frame_wrong)) == 0
 
 
-def test_scene3d_bullet_time_plan_render_and_export(tmp_path):
+def test_scene3d_bullet_time_plan_render_and_export(tmp_path, monkeypatch):
     import json
     import wave
 
@@ -622,3 +622,39 @@ def test_scene3d_bullet_time_plan_render_and_export(tmp_path):
     posed_v, posed_rk = scene3d.skin_body(bm, mv, 0.5)
     assert posed_v.shape == (3, 3) and posed_rk.shape[1] == 3
     assert np.allclose(posed_v[0], [76.0, 0.0, 300.0], atol=1e-3)
+
+    sc["players"]["near"] = mv
+    monkeypatch.setattr(scene3d, "load_bodies", lambda _: {"me": bm})
+    args = (scenes_dir, [0], {0: (0.5, 4.5)}, {})
+    clean = scene3d.pick_bullet_time_plan(*args, style="ball")
+    full = scene3d.pick_bullet_time_plan(*args, style="players", camera_mode="follow")
+    assert clean.bodies is None and clean.style == "ball"
+    assert full.bodies["me"] is bm and full.camera_mode == "follow"
+    bg = scene3d.make_studio_backdrop(640, 360)
+    pose = scene3d.orbit_camera_pose(sc["camera"], 0.5)
+    ball = scene3d.render_3d_frame(sc, clean.bodies, 1.7, *pose, 640, 360, bg)
+    players = scene3d.render_3d_frame(sc, full.bodies, 1.7, *pose, 640, 360, bg)
+    assert np.any(ball != players)
+    assert np.any(ball != bg)
+
+
+@pytest.mark.parametrize("w,h", [(320, 180), (180, 320)])
+def test_video_backdrop_and_follow(w, h):
+    from tt_data.pipeline import scene3d
+
+    source = np.full((180, 320, 3), 200, np.uint8)
+    bg = scene3d.make_video_backdrop(source, w, h)
+    assert bg.shape == (h, w, 3)
+    assert bg[0, 0].mean() < bg[h // 2, w // 2].mean() < 90
+    cam = dict(position=[320, 760, 130], forward=[-0.32, -0.93, -0.14], fov=40)
+    sc = dict(start=0, fps=30, ball=[[76, 100 + i * 5, 25] for i in range(20)])
+    opts = dict(camera_mode="follow", scene=sc, aspect=w / h)
+    for u in (0, 1):
+        pos, fwd, fov = scene3d.orbit_camera_pose(cam, u, **opts)
+        assert np.allclose(pos, [320, 130, 760])
+        assert fov == 40
+    pose = scene3d.orbit_camera_pose(cam, 0.5, t_scene=0.25, **opts)
+    assert 32 <= pose[2] <= 36
+    assert pose[0][2] > scene3d.orbit_camera_pose(cam, 0.5, t_scene=0, **opts)[0][2]
+    frame = scene3d.render_3d_frame(sc, None, 0.25, *pose, w, h, bg)
+    assert frame[h // 2 - 10 : h // 2 + 10, w // 2 - 10 : w // 2 + 10].max() == 255
