@@ -29,6 +29,7 @@ from tt_data.models import (
     DetectedPerson,
     ExportHighlightsRequest,
     ExportMatchRequest,
+    ExportPdfRequest,
     ExtractMatchRequest,
     ExtractMatchResponse,
     FindPlayerRequest,
@@ -1188,6 +1189,28 @@ def create_app(
     @app.get("/api/matches/{match_id}/report")
     def get_report(match_id: str) -> dict:
         return report_of(match_id)
+
+    @app.post("/api/matches/{match_id}/report/pdf")
+    def export_report_pdf(match_id: str, req: ExportPdfRequest) -> Response:
+        """Generate a shareable 2-page A4 PDF summary for coaches and club groups."""
+        from tt_data.pipeline import pdf_report
+
+        match = get_match_or_404(match_id)
+        rep = report_of(match_id)
+        pdf_bytes = pdf_report.build_match_pdf(
+            rep,
+            match_name=match.name,
+            player_name=req.player_name,
+            rival_name=req.rival_name,
+            anonymize=req.anonymize,
+            lang=req.lang,
+        )
+        fname = pdf_report.pdf_filename(match.name, anonymize=req.anonymize)
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
 
     @app.get("/api/trends/balls")
     def ball_trends() -> dict:

@@ -303,6 +303,15 @@ class ExportHighlightsRequest(BaseModel):
     vertical: bool = False
 
 
+class ExportPdfRequest(BaseModel):
+    """Request body for POST /api/matches/{match_id}/report/pdf."""
+
+    player_name: str = Field(default="Tú", max_length=32)
+    rival_name: str = Field(default="Rival", max_length=32)
+    anonymize: bool = False
+    lang: Literal["es", "en"] = "es"
+
+
 class YouTubeCookiesRequest(BaseModel):
     """Netscape-format cookies.txt content supplied by the user for yt-dlp."""
 
