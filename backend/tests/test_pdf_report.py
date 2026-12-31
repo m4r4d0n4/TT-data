@@ -322,3 +322,35 @@ def test_build_match_pdf_renders_spin_response_panel_es_and_en():
         pdf_bytes = pdf_report.build_match_pdf(rep, match_name="Liga", lang=lang)
         assert pdf_bytes.startswith(b"%PDF-")
         assert len(pdf_bytes) > 15_000
+
+
+def test_spin_response_panel_handles_extreme_ratios_and_partial_data():
+    for top_n, back_n, miss_n in (
+        (1, 200, 1),
+        (200, 1, 1),
+        (1, 1000, 1),
+        (5, 0, 0),
+        (0, 5, 0),
+    ):
+        rep = _sample_report()
+        rep["spin_response"] = dict(
+            vs_back=dict(
+                n=top_n + back_n + miss_n,
+                top=dict(n=top_n, rallies=[0], rallies_won=1, rallies_scored=1),
+                back=dict(n=back_n, rallies=[1], rallies_won=1, rallies_scored=1),
+                miss=dict(n=miss_n, rallies=[1], net=miss_n, out=0, no_touch=0),
+                pure_back_won=1,
+                pure_back_scored=1,
+            ),
+            # Partial vs_top with n < 5 and missing optional keys must degrade cleanly.
+            vs_top=dict(n=2),
+            notes=[],
+        )
+        pdf_bytes = pdf_report.build_match_pdf(rep, match_name="Extremo", lang="es")
+        assert pdf_bytes.startswith(b"%PDF-")
+
+    # Explicit spin_response=None must not recompute and must cleanly render heatmap fallback.
+    rep_none = _sample_report()
+    rep_none["spin_response"] = None
+    pdf_none = pdf_report.build_match_pdf(rep_none, match_name="SinSpin", lang="en")
+    assert pdf_none.startswith(b"%PDF-")

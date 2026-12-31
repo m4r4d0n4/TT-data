@@ -64,17 +64,17 @@ function SpinRow({
   const backClip = isBack ? "Cortada · la cortas de nuevo" : "Liftada · la cortas";
   const missClip = isBack ? "Cortada · fallos" : "Liftada · fallos";
 
-  const pushWon = isBack ? group.pure_back_won : group.back.rallies_won;
-  const pushScored = isBack ? group.pure_back_scored : group.back.rallies_scored;
+  const pushWon = group.pure_back_won;
+  const pushScored = group.pure_back_scored;
 
   const fh = group.top.by_kind?.forehand ?? 0;
   const bh = group.top.by_kind?.backhand ?? 0;
   const kindHint = isBack && fh + bh > 0 ? `Der ${fh} / Rev ${bh}` : "";
 
-  const missParts: string[] = [];
-  if (group.miss.net > 0) missParts.push(`${group.miss.net} red`);
-  if (group.miss.out > 0) missParts.push(`${group.miss.out} fuera`);
-  if (group.miss.no_touch > 0) missParts.push(`${group.miss.no_touch} sin tocar`);
+  const missParts: [number, string][] = [];
+  if (group.miss.net > 0) missParts.push([group.miss.net, "a la red"]);
+  if (group.miss.out > 0) missParts.push([group.miss.out, "fuera"]);
+  if (group.miss.no_touch > 0) missParts.push([group.miss.no_touch, "sin tocar"]);
 
   const watch = (clipTitle: string, ids: number[]) => {
     const list = byIndices(report, ids);
@@ -144,10 +144,10 @@ function SpinRow({
           <i className="dot" aria-hidden="true" />
           <span>
             <strong>Fallas</strong> {group.miss.n} ({pct(group.miss.n, denom)} %)
-            {missParts.map((part, i) => (
+            {missParts.map(([count, label], i) => (
               <span key={i} className="muted">
                 {" · "}
-                {part}
+                {count} {label}
               </span>
             ))}
           </span>

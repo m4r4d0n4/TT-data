@@ -1150,31 +1150,36 @@ def _draw_spin_response_panel(
             font=f_count,
         )
 
-        # 3-segment proportional bar
+        # 3-segment proportional bar (reserves min_w per active segment so sum never overflows)
         bx0, bx1, by0, bh = x0 + 16, x0 + w - 16, y + 46, 13
         bw = bx1 - bx0
         draw.rounded_rectangle((bx0, by0, bx1, by0 + bh), radius=6, fill=BORDER)
         segs = [(n_top, ME), (n_back, SLATE_PUSH), (n_miss, RIVAL)]
         active = [(v, c) for v, c in segs if v > 0]
-        gap = 4
-        avail = bw - gap * max(0, len(active) - 1)
-        cx = bx0
-        for idx_s, (sv, scol) in enumerate(active):
-            sw = (bx1 - cx) if idx_s == len(active) - 1 else max(8, int(round(avail * sv / denom)))
-            draw.rounded_rectangle((cx, by0, min(bx1, cx + sw), by0 + bh), radius=5, fill=scol)
-            cx += sw + gap
+        if active and bw > 0:
+            gap = 4
+            n_act = len(active)
+            avail = max(0, bw - gap * (n_act - 1))
+            min_w = min(8, avail // n_act)
+            rem = max(0, avail - min_w * n_act)
+            tot_v = sum(v for v, _ in active)
+            used = 0
+            cx = bx0
+            for idx_s, (sv, scol) in enumerate(active):
+                if idx_s == n_act - 1:
+                    sw = max(0, avail - used)
+                else:
+                    sw = min(avail - used, min_w + int(round(rem * sv / tot_v)))
+                used += sw
+                if sw > 0 and cx <= bx1:
+                    draw.rounded_rectangle(
+                        (cx, by0, min(bx1, cx + sw), by0 + bh), radius=5, fill=scol
+                    )
+                cx += sw + gap
 
-        # 3 crisp rows
-        push_w = (
-            int(grp.get("pure_back_won") or 0)
-            if is_back
-            else int(back_b.get("rallies_won") or 0)
-        )
-        push_s = (
-            int(grp.get("pure_back_scored") or 0)
-            if is_back
-            else int(back_b.get("rallies_scored") or 0)
-        )
+        # 3 crisp rows (always use pure_back_* for fair unique-rally win rate)
+        push_w = int(grp.get("pure_back_won") or 0)
+        push_s = int(grp.get("pure_back_scored") or 0)
         top_w = int(top_b.get("rallies_won") or 0)
         top_s = int(top_b.get("rallies_scored") or 0)
         fh = int((top_b.get("by_kind") or {}).get("forehand") or 0)
@@ -1207,7 +1212,7 @@ def _draw_spin_response_panel(
         if int(miss_b.get("out") or 0) > 0:
             m_parts.append(f"{miss_b['out']} {'fuera' if es else 'out'}")
         if int(miss_b.get("no_touch") or 0) > 0:
-            m_parts.append(f"{miss_b['no_touch']} {'s/t' if es else 'n/t'}")
+            m_parts.append(f"{miss_b['no_touch']} {'sin tocar' if es else 'no touch'}")
         miss_right = " · ".join(m_parts)
 
         rows_info = [
@@ -1287,9 +1292,10 @@ def _render_page_2(
 
     shots = list(rep.get("shots") or [])
     rallies_all = list(rep.get("rallies") or [])
-    spin_resp = rep.get("spin_response")
-    if spin_resp is None and shots:
-        spin_resp = insights.spin_response_of(rallies_all, shots)
+    if "spin_response" in rep:
+        spin_resp = rep.get("spin_response")
+    else:
+        spin_resp = insights.spin_response_of(rallies_all, shots) if shots else None
     has_spin_panel = bool(
         spin_resp
         and (
