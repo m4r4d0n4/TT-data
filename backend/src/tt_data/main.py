@@ -24,6 +24,8 @@ from tt_data.models import (
     BBox,
     CalibrationConfig,
     CalibrationResult,
+    CoachPinRequest,
+    CoachSessionRequest,
     CreateSourceRequest,
     CreateSourceResponse,
     DetectedPerson,
@@ -89,6 +91,7 @@ def create_app(
     exports = JobManager(max_workers=1)
     export_jobs: dict[tuple[str, str], str] = {}
     export_lock = threading.Lock()
+    coach_lock = threading.Lock()
     reel_sem = threading.Semaphore(2)
     body_model = settings.data_dir / "tools" / "bodies"  # see scripts/install_bodies.py
     table_model = settings.data_dir / "weights" / "utt-table.pt2"  # see scripts/install_table.py
@@ -1234,6 +1237,71 @@ def create_app(
             if balls or stats["points_total"] > 0:
                 items.append(dict(id=match.id, name=match.name, balls=balls, stats=stats))
         return dict(matches=items)
+
+    def _coach_matches() -> list[tuple[str, str, dict]]:
+        """Return chronological ``(id, name, report)`` tuples for all analyzed matches."""
+        rows: list[tuple[str, str, str, dict]] = []
+        for match in store.list_matches():
+            if match.status != "ready" or not match.calibration:
+                continue
+            try:
+                rep = report_of(match.id)
+            except HTTPException:
+                continue
+            except Exception:  # noqa: BLE001
+                logger.warning("Skipping match %s in coach plan", match.id, exc_info=True)
+                continue
+            rows.append((match.created_at, match.id, match.name, rep))
+        rows.sort(key=lambda r: (r[0], r[1]))
+        return [(mid, name, rep) for _, mid, name, rep in rows]
+
+    @app.get("/api/coach/plan")
+    def get_coach_plan() -> dict:
+        from tt_data.pipeline import coach
+
+        matches_rep = _coach_matches()
+        plan_path = settings.data_dir / "training_plan.json"
+        with coach_lock:
+            return coach.build_plan_view(plan_path, matches_rep)
+
+    @app.post("/api/coach/plan/refresh")
+    def refresh_coach_plan() -> dict:
+        from tt_data.pipeline import coach
+
+        matches_rep = _coach_matches()
+        plan_path = settings.data_dir / "training_plan.json"
+        with coach_lock:
+            return coach.build_plan_view(plan_path, matches_rep, refresh=True)
+
+    @app.post("/api/coach/drills/pin")
+    def pin_coach_drill(req: CoachPinRequest) -> dict:
+        from tt_data.pipeline import coach
+
+        matches_rep = _coach_matches()
+        plan_path = settings.data_dir / "training_plan.json"
+        with coach_lock:
+            return coach.pin_drill(plan_path, matches_rep, req.pattern_id, req.meta)
+
+    @app.delete("/api/coach/drills/{drill_id}")
+    def dismiss_coach_drill(drill_id: str) -> dict:
+        from tt_data.pipeline import coach
+
+        matches_rep = _coach_matches()
+        plan_path = settings.data_dir / "training_plan.json"
+        with coach_lock:
+            return coach.dismiss_drill(plan_path, matches_rep, drill_id)
+
+    @app.post("/api/coach/drills/{drill_id}/session")
+    def log_coach_session(drill_id: str, req: CoachSessionRequest) -> dict:
+        from tt_data.pipeline import coach
+
+        matches_rep = _coach_matches()
+        plan_path = settings.data_dir / "training_plan.json"
+        with coach_lock:
+            try:
+                return coach.log_session(plan_path, matches_rep, drill_id, req.hits, req.total)
+            except KeyError as exc:
+                raise HTTPException(404, str(exc)) from exc
 
     @app.put("/api/matches/{match_id}/report/winner")
     def set_winner(match_id: str, body: RallyWinner) -> dict:

@@ -312,6 +312,26 @@ class ExportPdfRequest(BaseModel):
     lang: Literal["es", "en"] = "es"
 
 
+class CoachPinRequest(BaseModel):
+    """Pin a match focus pattern into the weekly training plan."""
+
+    pattern_id: str = Field(min_length=2, max_length=64)
+    meta: dict[str, str] | None = None
+
+
+class CoachSessionRequest(BaseModel):
+    """Log one completed practice session for a drill."""
+
+    hits: int = Field(ge=0, le=200)
+    total: int = Field(ge=1, le=200)
+
+    @model_validator(mode="after")
+    def check_hits(self) -> CoachSessionRequest:
+        if self.hits > self.total:
+            raise ValueError("hits cannot exceed total")
+        return self
+
+
 class YouTubeCookiesRequest(BaseModel):
     """Netscape-format cookies.txt content supplied by the user for yt-dlp."""
 
