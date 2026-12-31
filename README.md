@@ -8,6 +8,8 @@ TT-data turns raw tripod or tournament recordings into automatic match stats, fu
 
 ![Full-court shot map, miss heat map and 3D spin breakdown](docs/images/overview-court.png)
 
+![Hawk-Eye ball trail and 3D Bullet-Time highlight reel transition](docs/images/bullet-time-3d.gif)
+
 <details>
 <summary>More screenshots: cross-match evolution & interactive 3D replay</summary>
 
