@@ -1283,7 +1283,7 @@ def create_app(
         with coach_lock:
             try:
                 return coach.pin_drill(plan_path, matches_rep, req.pattern_id, meta, lang=lang)
-            except ValueError as exc:
+            except coach.PlanFullError as exc:
                 raise HTTPException(409, str(exc)) from exc
 
     @app.delete("/api/coach/drills/{drill_id}")
@@ -1295,7 +1295,7 @@ def create_app(
         with coach_lock:
             try:
                 return coach.dismiss_drill(plan_path, matches_rep, drill_id, lang=lang)
-            except KeyError as exc:
+            except coach.DrillNotFoundError as exc:
                 raise HTTPException(404, str(exc)) from exc
 
     @app.post("/api/coach/drills/{drill_id}/session")
@@ -1311,7 +1311,7 @@ def create_app(
                 return coach.log_session(
                     plan_path, matches_rep, drill_id, req.hits, req.total, lang=lang
                 )
-            except KeyError as exc:
+            except coach.DrillNotFoundError as exc:
                 raise HTTPException(404, str(exc)) from exc
 
     @app.put("/api/matches/{match_id}/report/winner")

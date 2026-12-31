@@ -31,6 +31,14 @@ PROB_IMPROVED = 0.80
 PROB_TRENDING = 0.60
 
 
+class DrillNotFoundError(LookupError):
+    """Raised when a requested drill id is not in the active training plan."""
+
+
+class PlanFullError(ValueError):
+    """Raised when all drill slots are pinned and a new drill cannot be added."""
+
+
 def _iso_week() -> str:
     now = datetime.now(UTC)
     iso = now.isocalendar()
@@ -46,9 +54,9 @@ def _is_pro_match(name: str) -> bool:
 
 
 def drill_key(pattern_id: str, meta: dict | None = None) -> str:
-    if pattern_id == "ball_zone" and meta:
-        row = str(meta.get("row") or "long")
-        col = str(meta.get("col") or "center")
+    if pattern_id == "ball_zone":
+        row = str((meta or {}).get("row") or "long")
+        col = str((meta or {}).get("col") or "center")
         return f"ball_zone:{row}:{col}"
     return pattern_id
 
@@ -1379,16 +1387,28 @@ def pin_drill(
             if not stored["drills"][i].get("pinned")
         ]
         if not unpinned:
-            raise ValueError("Ya tienes 3 ejercicios fijados; quita uno antes de añadir otro.")
+            msg = (
+                "You already have 3 pinned drills; remove one before adding another."
+                if str(lang).lower().startswith("en")
+                else "Ya tienes 3 ejercicios fijados; quita uno antes de añadir otro."
+            )
+            raise PlanFullError(msg)
         stored["drills"].pop(unpinned[0])
 
-    b_ids, b_ok, b_n = _baseline_stats(eligible, pattern_id, meta)
+    norm_meta = (
+        dict(
+            row=str((meta or {}).get("row") or "long"), col=str((meta or {}).get("col") or "center")
+        )
+        if pattern_id == "ball_zone"
+        else (meta or {})
+    )
+    b_ids, b_ok, b_n = _baseline_stats(eligible, pattern_id, norm_meta)
     stored["drills"].insert(
         0,
         dict(
             id=key,
             pattern_id=pattern_id,
-            meta=meta or {},
+            meta=norm_meta,
             pinned=True,
             created_at=_utc_now(),
             baseline_match_ids=b_ids,
@@ -1412,7 +1432,7 @@ def dismiss_drill(
     before_len = len(stored["drills"])
     stored["drills"] = [d for d in stored["drills"] if d["id"] != drill_id]
     if len(stored["drills"]) == before_len:
-        raise KeyError("Ejercicio no encontrado en tu plan")
+        raise DrillNotFoundError("Ejercicio no encontrado en tu plan")
     if drill_id not in stored["dismissed"]:
         stored["dismissed"].append(drill_id)
     save_plan_file(plan_path, stored)
@@ -1431,7 +1451,7 @@ def log_session(
     stored = load_plan_file(plan_path)
     found = next((d for d in stored["drills"] if d["id"] == drill_id), None)
     if found is None:
-        raise KeyError("Ejercicio no encontrado en tu plan")
+        raise DrillNotFoundError("Ejercicio no encontrado en tu plan")
     entry = dict(
         id=uuid.uuid4().hex[:8],
         date=datetime.now(UTC).strftime("%Y-%m-%d"),
