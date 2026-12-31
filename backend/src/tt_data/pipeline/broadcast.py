@@ -740,7 +740,7 @@ def _render_clip_with_overlay(
                             overlay.draw_ball_trail(resume_bgr, ov, t_abs)
                         assert enter_frame is not None
                         fh, fw = enter_frame.shape[:2]
-                        backdrop = scene3d._make_studio_backdrop(fw, fh)
+                        backdrop = scene3d.make_studio_backdrop(fw, fh)
                         sc = bullet_plan.scene
                         bodies = bullet_plan.bodies
                         p0, f0, fov0 = scene3d.orbit_camera_pose(sc["camera"], 0.0)
@@ -754,7 +754,7 @@ def _render_clip_with_overlay(
                                 check_cancelled()
                             if time.monotonic() > deadline:
                                 raise RuntimeError("No se pudo generar el vídeo")
-                            a = scene3d._smoothstep((k + 1) / n_in)
+                            a = scene3d.smoothstep((k + 1) / (n_in + 1))
                             blended = cv2.addWeighted(enter_frame, 1.0 - a, img3d_enter, a, 0.0)
                             if not emit(
                                 compose_frame(
@@ -799,7 +799,7 @@ def _render_clip_with_overlay(
                                 check_cancelled()
                             if time.monotonic() > deadline:
                                 raise RuntimeError("No se pudo generar el vídeo")
-                            a = 1.0 - scene3d._smoothstep((k + 1) / n_out)
+                            a = 1.0 - scene3d.smoothstep((k + 1) / (n_out + 1))
                             blended = cv2.addWeighted(resume_bgr, 1.0 - a, img3d_exit, a, 0.0)
                             if not emit(
                                 compose_frame(
@@ -1125,16 +1125,21 @@ def _select_bullet_plan(
 ) -> scene3d.BulletTimePlan | None:
     if scenes_dir is None or not scenes_dir.is_dir():
         return None
-    shots_by_rally: dict[int, list[dict]] = {}
-    for s in report.get("shots") or ():
-        shots_by_rally.setdefault(int(s["rally"]), []).append(s)
-    clip_bounds = {c.rally_index: (c.start, c.end) for c in clips}
-    return scene3d.pick_bullet_time_plan(
-        scenes_dir,
-        [c.rally_index for c in clips],
-        clip_bounds,
-        shots_by_rally,
-    )
+    try:
+        shots_by_rally: dict[int, list[dict]] = {}
+        for s in report.get("shots") or ():
+            if "rally" in s:
+                shots_by_rally.setdefault(int(s["rally"]), []).append(s)
+        clip_bounds = {c.rally_index: (c.start, c.end) for c in clips}
+        return scene3d.pick_bullet_time_plan(
+            scenes_dir,
+            [c.rally_index for c in clips],
+            clip_bounds,
+            shots_by_rally,
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("Could not build 3D Bullet-Time plan from %s", scenes_dir, exc_info=True)
+        return None
 
 
 def build_match_video(

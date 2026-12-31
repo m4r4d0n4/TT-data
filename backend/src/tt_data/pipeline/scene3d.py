@@ -91,7 +91,7 @@ def _norm(v: np.ndarray) -> np.ndarray:
     return v / n if n > 1e-8 else v
 
 
-def _smoothstep(u: float) -> float:
+def smoothstep(u: float) -> float:
     u = max(0.0, min(1.0, u))
     return u * u * (3.0 - 2.0 * u)
 
@@ -275,7 +275,7 @@ def load_bodies(scenes_dir: Path) -> dict[str, BodyMesh] | None:
             "me": decode_body(raw["me"], SHIRT_ME_RGB),
             "rival": decode_body(raw["rival"], SHIRT_RIVAL_RGB),
         }
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
         return None
 
 
@@ -286,10 +286,16 @@ def load_scene(scenes_dir: Path, rally_index: int) -> dict | None:
         return None
     try:
         sc = json.loads(path.read_text(encoding="utf-8"))
-        if not sc.get("camera") or not sc.get("ball"):
+        if (
+            not isinstance(sc, dict)
+            or not sc.get("camera")
+            or not sc.get("ball")
+            or sc.get("start") is None
+            or sc.get("end") is None
+        ):
             return None
         return sc
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
         return None
 
 
@@ -449,7 +455,7 @@ def pick_bullet_time_plan(
     return best[1] if best else None
 
 
-def _make_studio_backdrop(width: int, height: int) -> np.ndarray:
+def make_studio_backdrop(width: int, height: int) -> np.ndarray:
     """Create a rich dark broadcast arena gradient with a soft overhead spotlight."""
     ys = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
     xs = np.linspace(-1.0, 1.0, width, dtype=np.float32)[None, :]
@@ -959,7 +965,10 @@ def render_3d_frame(
                 continue
             body_key = "me" if side == me_side else "rival"
             bm = bodies[body_key]
-            pv, rv = skin_body(bm, mv, frame_pos)
+            try:
+                pv, rv = skin_body(bm, mv, frame_pos)
+            except (ValueError, KeyError, IndexError, TypeError):
+                continue
             entry = [
                 (pv, bm.faces, bm.face_bgr),
                 (rv, bm.racket_faces, bm.racket_bgr),
@@ -1024,7 +1033,7 @@ def orbit_camera_pose(
     target0 = pos0 + fwd0 * dist0
 
     # sin(pi * smoothstep(u)) starts at 0, peaks at 1 in the middle, returns smoothly to 0!
-    sweep = math.sin(math.pi * _smoothstep(orbit_frac))
+    sweep = math.sin(math.pi * smoothstep(orbit_frac))
     theta = math.radians(orbit_deg) * sweep
     rel = pos0 - CENTER
     # Rotate horizontally around Y axis (up) through table CENTER

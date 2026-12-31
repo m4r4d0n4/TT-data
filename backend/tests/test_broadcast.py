@@ -568,6 +568,57 @@ def test_scene3d_bullet_time_plan_render_and_export(tmp_path):
     with av.open(str(dest)) as container:
         assert len(container.streams.video) == 1
         assert len(container.streams.audio) == 1
+        v_s = container.streams.video[0]
+        a_s = container.streams.audio[0]
         out_dur = float(container.duration / 1_000_000)
         # Normal clip (~4.9s) + ~3.1s Bullet-Time - ~0.3s slow-mo span ≈ 7.5s
         assert out_dur > 6.5
+        if v_s.duration and v_s.time_base and a_s.duration and a_s.time_base:
+            v_sec = float(v_s.duration * v_s.time_base)
+            a_sec = float(a_s.duration * a_s.time_base)
+            assert abs(v_sec - a_sec) < 0.25
+
+    # Without scenes_dir, show_3d=True degrades cleanly to has_3d=False
+    dest_no3d = tmp_path / "reel_no3d.mp4"
+    meta_no3d = broadcast.build_highlights_video(
+        src,
+        rep,
+        dest_no3d,
+        top_n=1,
+        only_won=True,
+        show_trail=False,
+        show_3d=True,
+        scenes_dir=None,
+    )
+    assert dest_no3d.is_file() and meta_no3d["has_3d"] is False
+
+    # Exercise decode_body + skin_body with a minimal 2-bone body mesh
+    import base64
+
+    verts_u16 = np.array([[0, 0, 0], [32768, 0, 0], [0, 32768, 0]], dtype=np.uint16)
+    faces_u16 = np.array([[0, 1, 2]], dtype=np.uint16)
+    bones_u8 = np.array([[0, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]], dtype=np.uint8)
+    weights_u8 = np.array([[255, 0, 0, 0], [255, 0, 0, 0], [255, 0, 0, 0]], dtype=np.uint8)
+    cloth_u8 = np.array([1, 1, 1], dtype=np.uint8)
+    raw_body = dict(
+        vertices=base64.b64encode(verts_u16.tobytes()).decode(),
+        origin=[0.0, 0.0, 0.0],
+        size=100.0,
+        faces=base64.b64encode(faces_u16.tobytes()).decode(),
+        bones=base64.b64encode(bones_u8.tobytes()).decode(),
+        weights=base64.b64encode(weights_u8.tobytes()).decode(),
+        cloth=base64.b64encode(cloth_u8.tobytes()).decode(),
+        parents=[-1, 0],
+        offsets=[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+        hand=1,
+        head=1,
+        racket=dict(at=[5.0, 0.0, 0.0], grip=[0.0, 0.0, 0.0], normal=[0.0, 0.0, 1.0]),
+    )
+    bm = scene3d.decode_body(raw_body, scene3d.SHIRT_ME_RGB)
+    mv = dict(
+        root=[[76.0, 0.0, 300.0], [76.0, 0.0, 300.0]],
+        turns=[[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]] * 2,
+    )
+    posed_v, posed_rk = scene3d.skin_body(bm, mv, 0.5)
+    assert posed_v.shape == (3, 3) and posed_rk.shape[1] == 3
+    assert np.allclose(posed_v[0], [76.0, 0.0, 300.0], atol=1e-3)
