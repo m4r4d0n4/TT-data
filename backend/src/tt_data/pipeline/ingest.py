@@ -21,6 +21,8 @@ from typing import Any, Literal
 
 import av
 
+from tt_data.pipeline.codec import h264_encoder_args
+
 Progress = Callable[[float, str], None]
 
 _YOUTUBE_RE = re.compile(r"^https?://([a-z0-9-]+\.)?(youtube\.com|youtu\.be)/", re.IGNORECASE)
@@ -444,12 +446,7 @@ def make_local_proxy(src: Path, dest: Path, height: int = 360) -> Path:
             "-an",
             "-vf",
             f"scale=-2:{height}",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "28",
+            *h264_encoder_args(crf=28, pix_fmt=None),
             "-force_key_frames",
             "expr:gte(t,n_forced*2)",
             "-movflags",
@@ -482,7 +479,7 @@ def cut_local_section(src: Path, dest: Path, start_sec: float, end_sec: float) -
 
 def filter_video(src: Path, dest: Path, filters: str) -> Path:
     """Encode again through some ffmpeg filters, keeping the times and the sound."""
-    quality = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"]
+    quality = h264_encoder_args(crf=18)
     keyframes = ["-force_key_frames", "expr:gte(t,n_forced*2)"]
     rest = ["-c:a", "copy", "-fps_mode", "passthrough", "-movflags", "+faststart"]
     _run_ffmpeg(["-i", str(src), "-vf", filters, *quality, *keyframes, *rest, str(dest)])
