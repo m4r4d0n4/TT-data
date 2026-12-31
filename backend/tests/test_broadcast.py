@@ -658,3 +658,50 @@ def test_video_backdrop_and_follow(w, h):
     assert pose[0][2] > scene3d.orbit_camera_pose(cam, 0.5, t_scene=0, **opts)[0][2]
     frame = scene3d.render_3d_frame(sc, None, 0.25, *pose, w, h, bg)
     assert frame[h // 2 - 10 : h // 2 + 10, w // 2 - 10 : w // 2 + 10].max() == 255
+
+
+@pytest.mark.parametrize("vertical,slow,audio", [(False, False, True), (True, True, True),
+                                                 (False, False, False)])
+def test_full_3d_rally(tmp_path, vertical, slow, audio):
+    import json
+
+    from tt_data.pipeline import scene3d
+
+    source = tmp_path / "source.mp4"
+    _make_video(source, seconds=1, with_audio=audio)
+    dest = tmp_path / broadcast.rally_3d_filename("Ángel", 0, vertical=vertical)
+    assert dest.name == "angel-jugada-1-3d" + ("-reel.mp4" if vertical else ".mp4")
+    with pytest.raises(ValueError, match="Esa jugada no está en 3D"):
+        broadcast.build_3d_rally_video(source, tmp_path, 0, dest)
+    sc = dict(
+        start=0.2,
+        end=0.6,
+        fps=30,
+        camera={"fov": 40},
+        ball=[[76, 17 + 20 * i, 28] for i in range(13)],
+        events=[dict(kind="hit", time=0.2, at=[76, 17, 28])],
+    )
+    (tmp_path / "0.json").write_text(json.dumps(sc))
+    w, h = (180, 320) if vertical else (320, 180)
+    bg = scene3d.make_studio_backdrop(w, h)
+    for mode in ("wide", "follow", "cinematic"):
+        pose = scene3d.full_rally_camera_pose(sc, 0.4, camera_mode=mode, aspect=w / h)
+        assert np.linalg.norm(pose[1]) == pytest.approx(1)
+        assert pose[2] == pytest.approx(40 if mode == "wide" else 34)
+        args = (sc, None, 0.4, *pose, w, h, bg)
+        plain = scene3d.render_3d_frame(*args)
+        speed = scene3d.render_3d_frame(*args, show_speed=True)
+        assert np.count_nonzero(speed != plain) > 500
+    meta = broadcast.build_3d_rally_video(
+        source, tmp_path, 0, dest, vertical=vertical, slow_mo=slow
+    )
+    assert meta["size_bytes"] == dest.stat().st_size > 0
+    with av.open(str(dest)) as video:
+        stream = video.streams.video[0]
+        assert (stream.codec_context.width, stream.codec_context.height) == (w * 6, h * 6)
+        duration = 0.4 / (0.55 if slow else 1)
+        assert stream.frames / 30 == pytest.approx(duration, abs=0.034)
+        assert bool(video.streams.audio) == audio
+        if audio:
+            sound = video.streams.audio[0]
+            assert float(sound.duration * sound.time_base) == pytest.approx(duration, abs=0.08)
