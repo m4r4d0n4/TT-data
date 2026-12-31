@@ -527,15 +527,25 @@ export const api = {
   calibrationPreview: (id: string, cfg: CalibrationConfig, kind: "table" | "overlay" | "scoreboard") =>
     postImage(`/api/matches/${id}/calibration/preview?kind=${kind}`, cfg),
 
-  coachPlan: () => request<CoachPlan>("GET", "/api/coach/plan"),
-  refreshCoachPlan: () => request<CoachPlan>("POST", "/api/coach/plan/refresh"),
-  pinCoachDrill: (pattern_id: string, meta?: Record<string, string>) =>
-    request<CoachPlan>("POST", "/api/coach/drills/pin", { pattern_id, meta }),
-  dismissCoachDrill: (drillId: string) =>
-    request<CoachPlan>("DELETE", `/api/coach/drills/${encodeURIComponent(drillId)}`),
-  logCoachSession: (drillId: string, hits: number, total: number) =>
-    request<CoachPlan>("POST", `/api/coach/drills/${encodeURIComponent(drillId)}/session`, {
-      hits,
-      total,
-    }),
+  coachPlan: (lang: "es" | "en" = "es") => request<CoachPlan>("GET", `/api/coach/plan?lang=${lang}`),
+  refreshCoachPlan: (lang: "es" | "en" = "es") =>
+    request<CoachPlan>("POST", `/api/coach/plan/refresh?lang=${lang}`),
+  pinCoachDrill: (
+    pattern_id: string,
+    meta?: Record<string, string>,
+    lang: "es" | "en" = "es",
+  ) => request<CoachPlan>("POST", `/api/coach/drills/pin?lang=${lang}`, { pattern_id, meta }),
+  dismissCoachDrill: (drillId: string, lang: "es" | "en" = "es") =>
+    request<CoachPlan>("DELETE", `/api/coach/drills/${encodeURIComponent(drillId)}?lang=${lang}`),
+  logCoachSession: (
+    drillId: string,
+    hits: number,
+    total: number,
+    lang: "es" | "en" = "es",
+  ) =>
+    request<CoachPlan>(
+      "POST",
+      `/api/coach/drills/${encodeURIComponent(drillId)}/session?lang=${lang}`,
+      { hits, total },
+    ),
 };

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type CoachPlan, type MatchReport } from "../api/client";
 import type { MatchSegment, SourceVideo } from "../api/types";
+import { language } from "../i18n";
 import { fmtTime } from "../util/time";
 import { splitTitle } from "../util/title";
 import { ImportForm } from "./ImportForm";
@@ -45,7 +46,7 @@ export function Library({ sources, matches, loaded, onOpen, onOpenPlan, onCreate
   useEffect(() => {
     if (!readyCount) return;
     let current = true;
-    api.coachPlan().then(
+    api.coachPlan(language).then(
       p => { if (current) setPlan(p); },
       () => {},
     );
@@ -74,7 +75,7 @@ export function Library({ sources, matches, loaded, onOpen, onOpenPlan, onCreate
           <strong>Plan de entrenamiento</strong>
           {plan && plan.drills.length > 0 ? (
             <span className="muted small">
-              {`${plan.drills.length} ejercicios · ${plan.total_sessions} sesiones esta semana`}
+              {`${plan.drills.length} ejercicios · ${plan.total_sessions} sesiones registradas`}
             </span>
           ) : (
             <span className="muted small">Ejercicios personalizados con tus partidos</span>

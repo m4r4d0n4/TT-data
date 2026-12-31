@@ -1256,50 +1256,61 @@ def create_app(
         return [(mid, name, rep) for _, mid, name, rep in rows]
 
     @app.get("/api/coach/plan")
-    def get_coach_plan() -> dict:
+    def get_coach_plan(lang: Literal["es", "en"] = "es") -> dict:
         from tt_data.pipeline import coach
 
         matches_rep = _coach_matches()
         plan_path = settings.data_dir / "training_plan.json"
         with coach_lock:
-            return coach.build_plan_view(plan_path, matches_rep)
+            return coach.build_plan_view(plan_path, matches_rep, lang=lang)
 
     @app.post("/api/coach/plan/refresh")
-    def refresh_coach_plan() -> dict:
+    def refresh_coach_plan(lang: Literal["es", "en"] = "es") -> dict:
         from tt_data.pipeline import coach
 
         matches_rep = _coach_matches()
         plan_path = settings.data_dir / "training_plan.json"
         with coach_lock:
-            return coach.build_plan_view(plan_path, matches_rep, refresh=True)
+            return coach.build_plan_view(plan_path, matches_rep, refresh=True, lang=lang)
 
     @app.post("/api/coach/drills/pin")
-    def pin_coach_drill(req: CoachPinRequest) -> dict:
+    def pin_coach_drill(req: CoachPinRequest, lang: Literal["es", "en"] = "es") -> dict:
         from tt_data.pipeline import coach
 
         matches_rep = _coach_matches()
         plan_path = settings.data_dir / "training_plan.json"
+        meta = req.meta.model_dump() if req.meta is not None else None
         with coach_lock:
-            return coach.pin_drill(plan_path, matches_rep, req.pattern_id, req.meta)
+            try:
+                return coach.pin_drill(plan_path, matches_rep, req.pattern_id, meta, lang=lang)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
 
     @app.delete("/api/coach/drills/{drill_id}")
-    def dismiss_coach_drill(drill_id: str) -> dict:
-        from tt_data.pipeline import coach
-
-        matches_rep = _coach_matches()
-        plan_path = settings.data_dir / "training_plan.json"
-        with coach_lock:
-            return coach.dismiss_drill(plan_path, matches_rep, drill_id)
-
-    @app.post("/api/coach/drills/{drill_id}/session")
-    def log_coach_session(drill_id: str, req: CoachSessionRequest) -> dict:
+    def dismiss_coach_drill(drill_id: str, lang: Literal["es", "en"] = "es") -> dict:
         from tt_data.pipeline import coach
 
         matches_rep = _coach_matches()
         plan_path = settings.data_dir / "training_plan.json"
         with coach_lock:
             try:
-                return coach.log_session(plan_path, matches_rep, drill_id, req.hits, req.total)
+                return coach.dismiss_drill(plan_path, matches_rep, drill_id, lang=lang)
+            except KeyError as exc:
+                raise HTTPException(404, str(exc)) from exc
+
+    @app.post("/api/coach/drills/{drill_id}/session")
+    def log_coach_session(
+        drill_id: str, req: CoachSessionRequest, lang: Literal["es", "en"] = "es"
+    ) -> dict:
+        from tt_data.pipeline import coach
+
+        matches_rep = _coach_matches()
+        plan_path = settings.data_dir / "training_plan.json"
+        with coach_lock:
+            try:
+                return coach.log_session(
+                    plan_path, matches_rep, drill_id, req.hits, req.total, lang=lang
+                )
             except KeyError as exc:
                 raise HTTPException(404, str(exc)) from exc
 

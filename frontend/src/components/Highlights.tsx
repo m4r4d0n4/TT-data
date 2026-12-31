@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { api, type FocusItem, type MatchReport, type ReportRally } from "../api/client";
+import { ApiError, api, type FocusItem, type MatchReport, type ReportRally } from "../api/client";
+import { language } from "../i18n";
 
 type Play = (title: string, rallies: ReportRally[]) => void;
 
@@ -231,16 +232,19 @@ function strengthCopy(item: FocusItem): { text: string; clipTitle: string } {
 /** Consumer-friendly «Qué mejorar primero»: 1 lead focus + up to 2 secondary + 1 strength. */
 export function Highlights({ report, play }: { report: MatchReport; play: Play }) {
   const [pinned, setPinned] = useState<Record<string, boolean>>({});
+  const [pinErr, setPinErr] = useState("");
   const status = report.focus_status;
   if (!status || status === "few_points") return null;
 
   async function pinToPlan(item: FocusItem) {
     const key = `${item.id}-${item.meta?.row ?? ""}-${item.meta?.col ?? ""}`;
     setPinned(p => ({ ...p, [key]: true }));
+    setPinErr("");
     try {
-      await api.pinCoachDrill(item.id, item.meta as Record<string, string> | undefined);
-    } catch {
+      await api.pinCoachDrill(item.id, item.meta as Record<string, string> | undefined, language);
+    } catch (e) {
       setPinned(p => ({ ...p, [key]: false }));
+      setPinErr(e instanceof ApiError ? e.message : "No se pudo añadir al plan.");
     }
   }
 
@@ -296,6 +300,7 @@ export function Highlights({ report, play }: { report: MatchReport; play: Play }
                   : "+ Entrenar esto"}
               </button>
             </div>
+            {pinErr && <p className="error small">{pinErr}</p>}
           </div>
         );
       })() : (

@@ -8,7 +8,9 @@ using an exact Beta-Binomial posterior (pure NumPy + stdlib, zero extra dependen
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import math
 import uuid
 from datetime import UTC, datetime
@@ -18,6 +20,8 @@ from typing import Any
 import numpy as np
 
 from tt_data.pipeline.calibration import TABLE_LENGTH_CM, TABLE_WIDTH_CM
+
+logger = logging.getLogger(__name__)
 
 PLAN_VERSION = 1
 MAX_ACTIVE_DRILLS = 3
@@ -217,7 +221,7 @@ def extract_pattern_metric(
                 total += 1
                 if s["ends"] == "in":
                     ok += 1
-                else:
+                elif s.get("rally") is not None:
                     err_ids.append(int(s["rally"]))
         return ok, total, list(dict.fromkeys(err_ids))
 
@@ -230,7 +234,8 @@ def extract_pattern_metric(
             if s.get("mine") and s.get("ends"):
                 total += 1
                 if s["ends"] == bad_end:
-                    err_ids.append(int(s["rally"]))
+                    if s.get("rally") is not None:
+                        err_ids.append(int(s["rally"]))
                 else:
                     ok += 1
         return ok, total, list(dict.fromkeys(err_ids))
@@ -245,7 +250,7 @@ def extract_pattern_metric(
         total = 0
         err_ids = []
         for i, s in enumerate(shots):
-            if s.get("mine") or not s.get("land"):
+            if s.get("mine") or not s.get("land") or len(s["land"]) < 2:
                 continue
             lx, ly = float(s["land"][0]), float(s["land"][1])
             c_idx = min(2, max(0, int((TABLE_WIDTH_CM - lx) / (TABLE_WIDTH_CM / 3.0))))
@@ -260,7 +265,8 @@ def extract_pattern_metric(
             )
             missed = nxt is None or (nxt.get("mine") and nxt.get("ends") in ("net", "out"))
             if missed:
-                err_ids.append(int(s["rally"]))
+                if s.get("rally") is not None:
+                    err_ids.append(int(s["rally"]))
             else:
                 ok += 1
         return ok, total, list(dict.fromkeys(err_ids))
@@ -268,8 +274,255 @@ def extract_pattern_metric(
     return 0, 0, []
 
 
-def drill_spec(pattern_id: str, meta: dict | None = None) -> dict:
+_EN_COPY: dict[str, dict[str, Any]] = {
+    "serve_long": dict(
+        title="Short serve + surprise long",
+        focus_short="your long serve",
+        prescription="3 sets × 10 serves",
+        target_label="Target: ≥ 8/10 short double-bounce or low surprise long",
+        how_to=[
+            "Mix 2 short serves (second bounce on table) with 1 fast low serve to the elbow.",
+            "Keep the long serve low to deny an easy 2nd-ball attack.",
+        ],
+        note="Short 2nd bounce",
+    ),
+    "serve_short": dict(
+        title="Low double-bounce short serve",
+        focus_short="your short serve",
+        prescription="3 sets × 10 serves",
+        target_label="Target: ≥ 8/10 tight low double-bounce serves",
+        how_to=[
+            "Land the first bounce near your baseline to absorb speed and keep height low.",
+            "Aim toward middle-forehand to limit direct flicks.",
+        ],
+        note="Low double bounce",
+    ),
+    "serve_faults": dict(
+        title="Clean serve under pressure",
+        focus_short="serve faults",
+        prescription="3 sets × 12 serves",
+        target_label="Target: 11/12 fault-free serves",
+        how_to=[
+            "Keep a consistent vertical toss height and contact near hip level.",
+            "Prioritize 100% clean contact on key points before adding heavy spin.",
+        ],
+        note="Safe target zone",
+    ),
+    "serve_overall": dict(
+        title="Serve + 3rd-ball readiness",
+        focus_short="initiative on serve",
+        prescription="3 sets × 10 points",
+        target_label="Target: ≥ 7/10 balanced into the 3rd ball",
+        how_to=[
+            "After serving short to middle/backhand, recover half a step immediately.",
+            "Commit beforehand to opening forehand or backhand on any long return.",
+        ],
+        note="Set up 3rd ball",
+    ),
+    "receive_direct_errors": dict(
+        title="Safe receive reading the racket",
+        focus_short="direct receive errors",
+        prescription="3 sets × 10 returns",
+        target_label="Target: ≥ 8/10 clean returns on table",
+        how_to=[
+            "Track the server's racket angle at contact to separate backspin from topspin.",
+            "Land the first touch solidly to the deep middle before chasing wide angles.",
+        ],
+        note="Safe deep middle",
+    ),
+    "receive_err_vs_short": dict(
+        title="Active receive vs short serve",
+        focus_short="returning short serves",
+        prescription="3 sets × 10 balls",
+        target_label="Target: ≥ 8/10 tight short touches or low pushes",
+        how_to=[
+            "Step in quickly under the table as soon as you read a short bounce.",
+            "Mix tight short touches near the net with deep pushes to the elbow.",
+        ],
+        note="Tight short touch",
+    ),
+    "receive_vs_short": dict(
+        title="Neutralize 3rd ball vs short serve",
+        focus_short="short-serve returns",
+        prescription="3 sets × 10 balls",
+        target_label="Target: ≥ 7/10 returns that deny an easy 3rd ball",
+        how_to=[
+            "Push deep and low into the elbow or backhand to take away opening angles.",
+            "Flick with control whenever the serve pops up slightly.",
+        ],
+        note="Deep to elbow",
+    ),
+    "receive_err_vs_long": dict(
+        title="Steady return vs long serve",
+        focus_short="returning long serves",
+        prescription="3 sets × 10 balls",
+        target_label="Target: ≥ 8/10 deep returns on table",
+        how_to=[
+            "Hold half a step deeper in ready stance so fast serves don't jam you.",
+            "Block or open with a smooth high-arc topspin to the middle-backhand.",
+        ],
+        note="Smooth opening spin",
+    ),
+    "receive_vs_long": dict(
+        title="Counter-pressure vs long serve",
+        focus_short="long opponent serves",
+        prescription="3 sets × 10 balls",
+        target_label="Target: ≥ 7/10 proactive deep returns",
+        how_to=[
+            "Anticipate fast long serves with weight loaded on your back foot.",
+            "Return deep to corners or body to rush the server's 3rd ball.",
+        ],
+        note="Deep to corner",
+    ),
+    "receive_err_vs_back": dict(
+        title="Reading & returning backspin serves",
+        focus_short="backspin returns",
+        prescription="3 sets × 10 balls",
+        target_label="Target: ≥ 8/10 clean returns vs backspin",
+        how_to=[
+            "Open the racket angle slightly and follow forward smoothly without stopping.",
+            "Combine deep pushes with gentle spinny loops whenever the ball goes long.",
+        ],
+        note="Open racket + follow",
+    ),
+    "receive_err_vs_top": dict(
+        title="Control vs topspin / side serves",
+        focus_short="topspin returns",
+        prescription="3 sets × 10 balls",
+        target_label="Target: ≥ 8/10 low blocks or counters",
+        how_to=[
+            "Close the racket face and contact over the top of the ball right off the bounce.",
+            "Aim toward the middle of the table to absorb lateral sidespin drift.",
+        ],
+        note="Closed face to middle",
+    ),
+    "receive_return_long": dict(
+        title="Low deep returns to the corners",
+        focus_short="your long returns",
+        prescription="3 sets × 10 balls",
+        target_label="Target: ≥ 8/10 low deep returns to corner or elbow",
+        how_to=[
+            "Avoid medium-height long returns down the middle: aim to elbow or deep corner.",
+            "Mix 1 short drop return every 3 balls to disrupt their rhythm.",
+        ],
+        note="Low to corner",
+    ),
+    "receive_return_short": dict(
+        title="Tight short touch near the net",
+        focus_short="your short returns",
+        prescription="3 sets × 10 balls",
+        target_label="Target: ≥ 8/10 low double-bounce drops",
+        how_to=[
+            "Take the ball early on the rise with a relaxed wrist.",
+            "Cushion the contact instead of pushing forward so the ball stays low.",
+        ],
+        note="Cushion off bounce",
+    ),
+    "receive_overall": dict(
+        title="Solid receive + 4th ball",
+        focus_short="your receive game",
+        prescription="3 sets × 10 points",
+        target_label="Target: ≥ 7/10 solid returns + placement",
+        how_to=[
+            "Play practice points starting on receive focused on landing the first two shots.",
+            "Target the opponent's elbow to force an awkward opening attack.",
+        ],
+        note="Firm first touch",
+    ),
+    "third_errors": dict(
+        title="Safe spinny 3rd-ball opening",
+        focus_short="your 3rd ball",
+        prescription="3 sets × 10 sequences",
+        target_label="Target: ≥ 8/10 spinny 3rd balls on table",
+        how_to=[
+            "Serve short, recover your feet early, and prioritize spin over raw power on 3rd ball.",
+            "Aim to a safe wide target (backhand/middle) before accelerating on the 5th ball.",
+        ],
+        note="Spin before power",
+    ),
+    "third_forehand_errors": dict(
+        title="Spinny forehand 3rd-ball attack",
+        focus_short="forehand 3rd ball",
+        prescription="3 sets × 10 sequences",
+        target_label="Target: ≥ 8/10 forehand openings on table",
+        how_to=[
+            "Serve short and pivot early to strike the 3rd ball out in front.",
+            "Use a high-arc topspin opening against backspin returns.",
+        ],
+        note="High-arc topspin",
+    ),
+    "third_backhand_errors": dict(
+        title="Controlled backhand 3rd ball",
+        focus_short="backhand 3rd ball",
+        prescription="3 sets × 10 sequences",
+        target_label="Target: ≥ 8/10 backhand openings on table",
+        how_to=[
+            "Keep the elbow forward and accelerate the wrist upward to lift backspin.",
+            "Direct the opening backhand cross-court deep before going down the line.",
+        ],
+        note="Cross-court spin",
+    ),
+    "long_rallies": dict(
+        title="Consistency in long rallies",
+        focus_short="long rallies",
+        prescription="3 sets × 10 rallies",
+        target_label="Target: ≥ 7/10 sequences of 6+ clean shots",
+        how_to=[
+            "Keep active cross-court rallies with margin and always recover to center.",
+            "Wait for a shorter or higher ball before changing direction to finish.",
+        ],
+        note="Steady + switch",
+    ),
+    "stroke_forehand": dict(
+        title="Balanced forehand consistency",
+        focus_short="forehand errors",
+        prescription="3 sets × 12 balls",
+        target_label="Target: ≥ 10/12 clean forehands on table",
+        how_to=[
+            "Alternate 1 forehand from middle and 1 from the wide forehand side.",
+            "Transfer weight forward with your legs before accelerating the forearm.",
+        ],
+        note="Balanced forehand",
+    ),
+    "stroke_backhand": dict(
+        title="Compact backhand & active block",
+        focus_short="backhand errors",
+        prescription="3 sets × 12 balls",
+        target_label="Target: ≥ 10/12 consistent backhands",
+        how_to=[
+            "Shorten your backswing and strike out in front of your chest.",
+            "Aim deep cross-court with solid net clearance first.",
+        ],
+        note="Compact stroke",
+    ),
+    "net_misses": dict(
+        title="Lifting backspin with net clearance",
+        focus_short="net misses",
+        prescription="3 sets × 10 balls",
+        target_label="Target: ≥ 8/10 clean balls over the net",
+        how_to=[
+            "Bend your knees slightly more and brush upward against backspin.",
+            "Aim for generous net clearance before increasing pace.",
+        ],
+        note="More arc over net",
+    ),
+    "out_misses": dict(
+        title="Trajectory control (avoiding long misses)",
+        focus_short="out-of-bounds misses",
+        prescription="3 sets × 10 balls",
+        target_label="Target: ≥ 8/10 attacks landing in the back third",
+        how_to=[
+            "Close the racket angle slightly and brush forward-upward for topspin dip.",
+            "Strike near the top of the bounce so the ball drops inside the baseline.",
+        ],
+        note="Close face & brush",
+    ),
+}
+
+
+def drill_spec(pattern_id: str, meta: dict | None = None, lang: str = "es") -> dict:
     """Return coach copy, prescription, target, and animated SVG court diagram for a pattern."""
+    es = not str(lang).lower().startswith("en")
     # Court diagram coordinates are normalized [0..1] x [0..1]:
     # x: 0=your left .. 1=your right; y: 0=opponent end .. 0.5=net .. 1=your end.
     specs: dict[str, dict[str, Any]] = {
@@ -742,20 +995,46 @@ def drill_spec(pattern_id: str, meta: dict | None = None) -> dict:
         col = (meta or {}).get("col", "center")
         col_x = {"left": 0.20, "center": 0.50, "right": 0.80}.get(col, 0.50)
         row_y = {"short": 0.62, "mid": 0.76, "long": 0.90}.get(row, 0.88)
-        r_es = {"short": "corta", "mid": "media", "long": "larga"}.get(row, "larga")
-        c_es = {"left": "a la izquierda", "center": "al centro", "right": "a la derecha"}.get(
-            col, "al centro"
+        if es:
+            r_lbl = {"short": "corta", "mid": "media", "long": "larga"}.get(row, "larga")
+            c_lbl = {"left": "a la izquierda", "center": "al centro", "right": "a la derecha"}.get(
+                col, "al centro"
+            )
+            return dict(
+                title=f"Multibola: bola {r_lbl} {c_lbl}",
+                focus_short=f"la bola {r_lbl} {c_lbl}",
+                prescription="3 series × 10 bolas",
+                target_label="Objetivo: ≥ 8/10 devoluciones sólidas",
+                target_hits=8,
+                target_total=10,
+                how_to=[
+                    f"Entrena bolas repetidas hacia tu zona {r_lbl} {c_lbl} variando ritmo.",
+                    "Ajusta los pies antes de golpear y devuelve profundo al centro o esquina.",
+                ],
+                diagram=dict(
+                    mode="receive",
+                    from_pt=[0.50, 0.08],
+                    bounce_1=[col_x, row_y],
+                    bounce_2=[1.0 - col_x * 0.5 - 0.25, 0.18],
+                    target_zone=[0.25, 0.06, 0.75, 0.30],
+                    spin="neutral",
+                    note=f"Bola {r_lbl} {c_lbl}",
+                ),
+            )
+        r_en = {"short": "short", "mid": "mid-depth", "long": "deep"}.get(row, "deep")
+        c_en = {"left": "to the left", "center": "to the middle", "right": "to the right"}.get(
+            col, "to the middle"
         )
         return dict(
-            title=f"Multibola: bola {r_es} {c_es}",
-            focus_short=f"la bola {r_es} {c_es}",
-            prescription="3 series × 10 bolas",
-            target_label="Objetivo: ≥ 8/10 devoluciones sólidas",
+            title=f"Multiball: {r_en} ball {c_en}",
+            focus_short=f"{r_en} balls {c_en}",
+            prescription="3 sets × 10 balls",
+            target_label="Target: ≥ 8/10 solid returns",
             target_hits=8,
             target_total=10,
             how_to=[
-                f"Pide a tu compañero bolas repetidas hacia tu zona {r_es} {c_es} variando ritmo.",
-                "Ajusta primero los pies antes de golpear y devuelve profundo al centro-esquina.",
+                f"Have a partner feed repeated {r_en} balls {c_en} with varied pace.",
+                "Set your feet before swinging and return deep to middle or corner.",
             ],
             diagram=dict(
                 mode="receive",
@@ -764,11 +1043,11 @@ def drill_spec(pattern_id: str, meta: dict | None = None) -> dict:
                 bounce_2=[1.0 - col_x * 0.5 - 0.25, 0.18],
                 target_zone=[0.25, 0.06, 0.75, 0.30],
                 spin="neutral",
-                note=f"Bola {r_es} {c_es}",
+                note=f"{r_en.title()} {c_en}",
             ),
         )
 
-    return specs.get(
+    base = specs.get(
         pattern_id,
         dict(
             title="Control y regularidad táctica",
@@ -792,6 +1071,20 @@ def drill_spec(pattern_id: str, meta: dict | None = None) -> dict:
             ),
         ),
     )
+    if es:
+        return base
+    en = _EN_COPY.get(pattern_id)
+    if not en:
+        return base
+    return dict(
+        base,
+        title=en["title"],
+        focus_short=en["focus_short"],
+        prescription=en["prescription"],
+        target_label=en["target_label"],
+        how_to=en["how_to"],
+        diagram=dict(base["diagram"], note=en["note"]),
+    )
 
 
 def load_plan_file(path: Path) -> dict:
@@ -800,14 +1093,21 @@ def load_plan_file(path: Path) -> dict:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
-            raise ValueError("Invalid training plan")
+            raise ValueError("Invalid training plan root")
+        raw_drills = raw.get("drills") or []
+        valid_drills = [
+            d for d in raw_drills if isinstance(d, dict) and d.get("id") and d.get("pattern_id")
+        ]
         return dict(
             version=PLAN_VERSION,
             week=str(raw.get("week") or _iso_week()),
-            drills=list(raw.get("drills") or []),
-            dismissed=list(raw.get("dismissed") or []),
+            drills=valid_drills,
+            dismissed=[str(x) for x in (raw.get("dismissed") or []) if isinstance(x, str)],
         )
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):
+        logger.warning("Corrupt training plan at %s; backing up to .bak", path, exc_info=True)
+        with contextlib.suppress(OSError):
+            path.replace(path.with_suffix(".json.bak"))
         return dict(version=PLAN_VERSION, week=_iso_week(), drills=[], dismissed=[])
 
 
@@ -870,6 +1170,8 @@ def _collect_examples(
         for r_idx in reversed(err_ids):
             if 0 <= r_idx < len(rallies):
                 r = rallies[r_idx]
+                if r.get("serve") is None or r.get("start") is None or r.get("end") is None:
+                    continue
                 out.append(
                     dict(
                         match_id=m_id,
@@ -903,15 +1205,17 @@ def _baseline_stats(
 def _hydrate_drill(
     entry: dict,
     eligible: list[tuple[str, str, dict]],
+    *,
+    lang: str = "es",
 ) -> dict:
     pid = str(entry["pattern_id"])
     meta = entry.get("meta") or {}
-    spec = drill_spec(pid, meta)
+    spec = drill_spec(pid, meta, lang=lang)
     base_ids = set(entry.get("baseline_match_ids") or [])
     base_ok = int(entry.get("baseline_ok") or 0)
     base_n = int(entry.get("baseline_n") or 0)
 
-    # Evaluate matches played AFTER baseline_match_ids
+    # Evaluate matches added after baseline_match_ids (ordered chronologically by creation).
     after_ok = 0
     after_n = 0
     after_matches = 0
@@ -953,17 +1257,22 @@ def build_plan_view(
     matches_with_reports: list[tuple[str, str, dict]],
     *,
     refresh: bool = False,
+    lang: str = "es",
 ) -> dict:
     """Load, auto-populate if needed, persist, and return the full weekly Coach plan."""
+    es = not str(lang).lower().startswith("en")
     eligible = [m for m in matches_with_reports if not _is_pro_match(m[1])]
     stored = load_plan_file(plan_path)
     changed = False
+    cur_week = _iso_week()
+    if stored.get("week") != cur_week:
+        stored["week"] = cur_week
+        changed = True
 
     if refresh:
         # Keep manually pinned drills and session logs; regenerate auto-suggested slots
         stored["drills"] = [d for d in stored["drills"] if d.get("pinned")]
         stored["dismissed"] = []
-        stored["week"] = _iso_week()
         changed = True
 
     dismissed = set(stored.get("dismissed") or [])
@@ -995,7 +1304,7 @@ def build_plan_view(
     if changed:
         save_plan_file(plan_path, stored)
 
-    drills = [_hydrate_drill(d, eligible) for d in stored["drills"]]
+    drills = [_hydrate_drill(d, eligible, lang=lang) for d in stored["drills"]]
     total_sessions = sum(len(d["sessions"]) for d in drills)
     done_drills = sum(
         1 for d in drills if d["progress"]["status"] == "improved" or len(d["sessions"]) > 0
@@ -1004,16 +1313,33 @@ def build_plan_view(
     if drills:
         top = drills[0]
         b_loss = max(0, top["progress"]["before_n"] - top["progress"]["before_ok"])
-        headline = (
-            f"Esta semana: trabaja {top['focus_short']}. "
-            f"Te costó {b_loss} de {top['progress']['before_n']} acciones en tus últimos partidos."
-            if top["progress"]["before_n"] > 0
-            else f"Esta semana: trabaja {top['focus_short']}."
-        )
+        b_n_top = top["progress"]["before_n"]
+        if es:
+            headline = (
+                f"Esta semana: trabaja {top['focus_short']}. "
+                f"Te costó {b_loss} de {b_n_top} acciones en tus últimos partidos."
+                if b_n_top > 0
+                else f"Esta semana: trabaja {top['focus_short']}."
+            )
+        else:
+            headline = (
+                f"This week: focus on {top['focus_short']}. "
+                f"It cost you {b_loss} of {b_n_top} chances in recent matches."
+                if b_n_top > 0
+                else f"This week: focus on {top['focus_short']}."
+            )
     elif not eligible:
-        headline = "Analiza al menos un partido con marcador para generar tu plan semanal."
+        headline = (
+            "Analiza al menos un partido con marcador para generar tu plan semanal."
+            if es
+            else "Analyze at least one scored match to generate your weekly plan."
+        )
     else:
-        headline = "Sin patrones claros de error todavía: sigue jugando y registrando partidos."
+        headline = (
+            "Sin patrones claros de error todavía: sigue jugando y registrando partidos."
+            if es
+            else "No clear error pattern yet — keep playing and logging matches."
+        )
 
     return dict(
         week=stored["week"],
@@ -1030,6 +1356,8 @@ def pin_drill(
     matches_with_reports: list[tuple[str, str, dict]],
     pattern_id: str,
     meta: dict | None = None,
+    *,
+    lang: str = "es",
 ) -> dict:
     """Pin a priority from a match report into the user's weekly training plan."""
     eligible = [m for m in matches_with_reports if not _is_pro_match(m[1])]
@@ -1041,17 +1369,18 @@ def pin_drill(
         if d["id"] == key:
             d["pinned"] = True
             save_plan_file(plan_path, stored)
-            return build_plan_view(plan_path, matches_with_reports)
+            return build_plan_view(plan_path, matches_with_reports, lang=lang)
 
-    # Make room if already at max by replacing the last non-pinned drill
+    # Make room only by replacing an unpinned suggestion; never silently erase a pinned drill.
     if len(stored["drills"]) >= MAX_ACTIVE_DRILLS:
         unpinned = [
             i
             for i in range(len(stored["drills"]) - 1, -1, -1)
             if not stored["drills"][i].get("pinned")
         ]
-        drop_idx = unpinned[0] if unpinned else len(stored["drills"]) - 1
-        stored["drills"].pop(drop_idx)
+        if not unpinned:
+            raise ValueError("Ya tienes 3 ejercicios fijados; quita uno antes de añadir otro.")
+        stored["drills"].pop(unpinned[0])
 
     b_ids, b_ok, b_n = _baseline_stats(eligible, pattern_id, meta)
     stored["drills"].insert(
@@ -1069,20 +1398,25 @@ def pin_drill(
         ),
     )
     save_plan_file(plan_path, stored)
-    return build_plan_view(plan_path, matches_with_reports)
+    return build_plan_view(plan_path, matches_with_reports, lang=lang)
 
 
 def dismiss_drill(
     plan_path: Path,
     matches_with_reports: list[tuple[str, str, dict]],
     drill_id: str,
+    *,
+    lang: str = "es",
 ) -> dict:
     stored = load_plan_file(plan_path)
+    before_len = len(stored["drills"])
     stored["drills"] = [d for d in stored["drills"] if d["id"] != drill_id]
+    if len(stored["drills"]) == before_len:
+        raise KeyError("Ejercicio no encontrado en tu plan")
     if drill_id not in stored["dismissed"]:
         stored["dismissed"].append(drill_id)
     save_plan_file(plan_path, stored)
-    return build_plan_view(plan_path, matches_with_reports)
+    return build_plan_view(plan_path, matches_with_reports, lang=lang)
 
 
 def log_session(
@@ -1091,6 +1425,8 @@ def log_session(
     drill_id: str,
     hits: int,
     total: int,
+    *,
+    lang: str = "es",
 ) -> dict:
     stored = load_plan_file(plan_path)
     found = next((d for d in stored["drills"] if d["id"] == drill_id), None)
@@ -1104,4 +1440,4 @@ def log_session(
     )
     found.setdefault("sessions", []).append(entry)
     save_plan_file(plan_path, stored)
-    return build_plan_view(plan_path, matches_with_reports)
+    return build_plan_view(plan_path, matches_with_reports, lang=lang)

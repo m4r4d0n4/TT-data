@@ -77,9 +77,24 @@ def test_bayesian_progress_respects_sample_gates_and_detects_improvement():
     assert imp["prob_improved"] is not None and imp["prob_improved"] >= 0.95
     assert imp["before_ci"] is not None and imp["after_ci"] is not None
 
+    # Borderline trending case: 0.60 <= P < 0.80 -> trending (not improved)
+    trend = coach.bayesian_progress(10, 20, 12, 20, after_matches=2)
+    assert trend["status"] == "trending"
+    assert trend["prob_improved"] is not None and 0.60 <= trend["prob_improved"] < 0.80
+
     # Flat or worse -> steady
     flat = coach.bayesian_progress(12, 20, 11, 20, after_matches=2)
     assert flat["status"] == "steady"
+
+
+def test_corrupt_plan_is_backed_up_and_en_lang_works(tmp_path):
+    plan_path = tmp_path / "training_plan.json"
+    plan_path.write_text("{corrupt json!!!", encoding="utf-8")
+    matches = [("m1", "Jornada 5", _fake_report(5, 16, "serve_long"))]
+    view = coach.build_plan_view(plan_path, matches, lang="en")
+    assert plan_path.with_suffix(".json.bak").is_file()
+    assert view["drills"][0]["title"] == "Short serve + surprise long"
+    assert "This week:" in view["headline"]
 
 
 def test_plan_auto_populates_excludes_pro_tracks_sessions_and_before_after(tmp_path):
@@ -196,9 +211,38 @@ def test_coach_http_endpoints(tmp_path, monkeypatch):
         )
         assert r_bad.status_code == 422
 
-        # Missing drill returns 404
+        # Missing drill returns 404 on session AND on DELETE (does not pollute dismissed)
         r_404 = client.post("/api/coach/drills/nonexistent/session", json=dict(hits=5, total=10))
         assert r_404.status_code == 404
+        r_del_404 = client.delete("/api/coach/drills/nonexistent")
+        assert r_del_404.status_code == 404
+
+        # Unknown pattern_id or invalid ball_zone meta returns 422
+        assert (
+            client.post("/api/coach/drills/pin", json=dict(pattern_id="bogus_id")).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                "/api/coach/drills/pin",
+                json=dict(pattern_id="ball_zone", meta=dict(row="huge", col="left")),
+            ).status_code
+            == 422
+        )
+
+        # Pinning a 4th drill when 3 are already pinned returns 409 Conflict
+        assert (
+            client.post("/api/coach/drills/pin", json=dict(pattern_id="serve_long")).status_code
+            == 200
+        )
+        assert (
+            client.post("/api/coach/drills/pin", json=dict(pattern_id="third_errors")).status_code
+            == 200
+        )
+        assert (
+            client.post("/api/coach/drills/pin", json=dict(pattern_id="long_rallies")).status_code
+            == 409
+        )
 
         # Dismiss drill
         r_del = client.delete("/api/coach/drills/receive_err_vs_short")

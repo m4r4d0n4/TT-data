@@ -312,11 +312,43 @@ class ExportPdfRequest(BaseModel):
     lang: Literal["es", "en"] = "es"
 
 
+CoachPatternId = Literal[
+    "serve_long",
+    "serve_short",
+    "serve_faults",
+    "serve_overall",
+    "receive_direct_errors",
+    "receive_err_vs_short",
+    "receive_err_vs_long",
+    "receive_vs_short",
+    "receive_vs_long",
+    "receive_err_vs_back",
+    "receive_err_vs_top",
+    "receive_return_long",
+    "receive_return_short",
+    "receive_overall",
+    "third_errors",
+    "third_forehand_errors",
+    "third_backhand_errors",
+    "long_rallies",
+    "stroke_forehand",
+    "stroke_backhand",
+    "net_misses",
+    "out_misses",
+    "ball_zone",
+]
+
+
+class CoachBallZoneMeta(BaseModel):
+    row: Literal["short", "mid", "long"] = "long"
+    col: Literal["left", "center", "right"] = "center"
+
+
 class CoachPinRequest(BaseModel):
     """Pin a match focus pattern into the weekly training plan."""
 
-    pattern_id: str = Field(min_length=2, max_length=64)
-    meta: dict[str, str] | None = None
+    pattern_id: CoachPatternId
+    meta: CoachBallZoneMeta | None = None
 
 
 class CoachSessionRequest(BaseModel):

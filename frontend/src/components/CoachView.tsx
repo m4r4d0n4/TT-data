@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   api,
   type CoachDiagram,
   type CoachDrill,
   type CoachExample,
   type CoachPlan,
 } from "../api/client";
+import { language } from "../i18n";
 import { fmtTime } from "../util/time";
 import { splitTitle } from "../util/title";
 
@@ -255,14 +257,18 @@ function DrillCard({
   const [logging, setLogging] = useState(false);
   const [hits, setHits] = useState(drill.target_hits);
   const [saving, setSaving] = useState(false);
+  const [sessionErr, setSessionErr] = useState("");
   const [activeClip, setActiveClip] = useState<CoachExample | null>(null);
 
   async function submitSession() {
     setSaving(true);
+    setSessionErr("");
     try {
-      const updated = await api.logCoachSession(drill.id, hits, drill.target_total);
+      const updated = await api.logCoachSession(drill.id, hits, drill.target_total, language);
       onLogged(updated);
       setLogging(false);
+    } catch (e) {
+      setSessionErr(e instanceof ApiError ? e.message : "No se pudo guardar la sesión.");
     } finally {
       setSaving(false);
     }
@@ -344,6 +350,8 @@ function DrillCard({
             )}
           </div>
 
+          {sessionErr && <p className="error small">{sessionErr}</p>}
+
           {drill.sessions.length > 0 && (
             <div className="drill-sessions">
               <span className="muted small">Sesiones registradas:</span>
@@ -382,7 +390,7 @@ export function CoachView({ onOpenMatch }: { onOpenMatch: (id: string) => void }
     setLoading(true);
     setError("");
     try {
-      setPlan(await api.coachPlan());
+      setPlan(await api.coachPlan(language));
     } catch {
       setError("No se pudo cargar tu plan de entrenamiento.");
     } finally {
@@ -398,7 +406,7 @@ export function CoachView({ onOpenMatch }: { onOpenMatch: (id: string) => void }
     setRefreshing(true);
     setError("");
     try {
-      setPlan(await api.refreshCoachPlan());
+      setPlan(await api.refreshCoachPlan(language));
     } catch {
       setError("No se pudieron actualizar las sugerencias.");
     } finally {
@@ -408,7 +416,7 @@ export function CoachView({ onOpenMatch }: { onOpenMatch: (id: string) => void }
 
   async function dismiss(id: string) {
     try {
-      setPlan(await api.dismissCoachDrill(id));
+      setPlan(await api.dismissCoachDrill(id, language));
     } catch {
       setError("No se pudo quitar el ejercicio.");
     }
