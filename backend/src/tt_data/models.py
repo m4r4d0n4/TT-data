@@ -312,6 +312,58 @@ class ExportPdfRequest(BaseModel):
     lang: Literal["es", "en"] = "es"
 
 
+CoachPatternId = Literal[
+    "serve_long",
+    "serve_short",
+    "serve_faults",
+    "serve_overall",
+    "receive_direct_errors",
+    "receive_err_vs_short",
+    "receive_err_vs_long",
+    "receive_vs_short",
+    "receive_vs_long",
+    "receive_err_vs_back",
+    "receive_err_vs_top",
+    "receive_return_long",
+    "receive_return_short",
+    "receive_overall",
+    "third_errors",
+    "third_forehand_errors",
+    "third_backhand_errors",
+    "long_rallies",
+    "stroke_forehand",
+    "stroke_backhand",
+    "net_misses",
+    "out_misses",
+    "ball_zone",
+]
+
+
+class CoachBallZoneMeta(BaseModel):
+    row: Literal["short", "mid", "long"] = "long"
+    col: Literal["left", "center", "right"] = "center"
+
+
+class CoachPinRequest(BaseModel):
+    """Pin a match focus pattern into the weekly training plan."""
+
+    pattern_id: CoachPatternId
+    meta: CoachBallZoneMeta | None = None
+
+
+class CoachSessionRequest(BaseModel):
+    """Log one completed practice session for a drill."""
+
+    hits: int = Field(ge=0, le=200)
+    total: int = Field(ge=1, le=200)
+
+    @model_validator(mode="after")
+    def check_hits(self) -> CoachSessionRequest:
+        if self.hits > self.total:
+            raise ValueError("hits cannot exceed total")
+        return self
+
+
 class YouTubeCookiesRequest(BaseModel):
     """Netscape-format cookies.txt content supplied by the user for yt-dlp."""
 

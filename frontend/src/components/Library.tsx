@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { api, type MatchReport } from "../api/client";
+import { api, type CoachPlan, type MatchReport } from "../api/client";
 import type { MatchSegment, SourceVideo } from "../api/types";
+import { language } from "../i18n";
 import { fmtTime } from "../util/time";
 import { splitTitle } from "../util/title";
 import { ImportForm } from "./ImportForm";
@@ -11,6 +12,7 @@ interface Props {
   matches: MatchSegment[];
   loaded: boolean;
   onOpen: (kind: "source" | "match", id: string) => void;
+  onOpenPlan: () => void;
   onCreated: (sourceId: string, jobId: string) => void;
 }
 
@@ -36,8 +38,21 @@ function MatchCard({ match, onOpen }: { match: MatchSegment; onOpen: () => void 
 }
 
 /** First page: the matches, and how to add another one. */
-export function Library({ sources, matches, loaded, onOpen, onCreated }: Props) {
+export function Library({ sources, matches, loaded, onOpen, onOpenPlan, onCreated }: Props) {
   const [adding, setAdding] = useState(false);
+  const [plan, setPlan] = useState<CoachPlan | null>(null);
+  const readyCount = matches.filter(m => m.status === "ready" && m.calibration).length;
+
+  useEffect(() => {
+    if (!readyCount) return;
+    let current = true;
+    api.coachPlan(language).then(
+      p => { if (current) setPlan(p); },
+      () => {},
+    );
+    return () => { current = false; };
+  }, [readyCount]);
+
   const empty = loaded && !sources.length && !matches.length;
   const used = new Set(matches.map(m => m.source_id));
   const waiting = sources.filter(s => !used.has(s.id)), others = sources.filter(s => used.has(s.id));
@@ -53,6 +68,22 @@ export function Library({ sources, matches, loaded, onOpen, onCreated }: Props) 
         onClick={() => setAdding(!adding)}>{adding ? "Cancelar" : "Añadir partido"}</button>}
     </header>
     {(adding || empty) && <ImportForm onCreated={onCreated}/>}
+    {readyCount > 0 && (
+      <button type="button" className="coach-banner" onClick={onOpenPlan}>
+        <span className="coach-banner-left">
+          <span className="coach-banner-dot" aria-hidden="true" />
+          <strong>Plan de entrenamiento</strong>
+          {plan && plan.drills.length > 0 ? (
+            <span className="muted small">
+              {`${plan.drills.length} ejercicios · ${plan.total_sessions} sesiones registradas`}
+            </span>
+          ) : (
+            <span className="muted small">Ejercicios personalizados con tus partidos</span>
+          )}
+        </span>
+        <span className="coach-banner-cta">Abrir plan →</span>
+      </button>
+    )}
     <ul className="matches">{[...matches].sort((a, b) => Number(a.status === "failed") - Number(b.status === "failed")).map(m =>
       <MatchCard key={m.id} match={m} onOpen={() => onOpen("match", m.id)}/>)}</ul>
     <BallTrendsCard

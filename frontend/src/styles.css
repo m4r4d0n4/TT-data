@@ -702,3 +702,96 @@ body:has(.live.wide) { overflow: hidden; }
   min-height: 36px; padding: 4px 12px; border-radius: 8px; border: 1px solid var(--border);
   background: var(--panel-2); cursor: pointer; font-size: 14px; }
 .cookie-upload input { display: none; }
+
+/* Weekly Coach banner & view */
+.coach-banner {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--me);
+  background: var(--tint);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.coach-banner:hover { filter: brightness(0.98); }
+.coach-banner-left { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.coach-banner-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--me); }
+.coach-banner-cta { font-weight: 600; color: var(--me); font-size: 14px; }
+
+.focus-lead-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.focus-train {
+  width: auto !important;
+  display: inline-flex !important;
+  min-height: 36px;
+  padding: 6px 12px !important;
+  border-radius: 8px;
+  border: 1px solid var(--me);
+  background: var(--bg);
+  color: var(--me);
+  font-size: 13px;
+  font-weight: 600;
+}
+.focus-train:disabled { opacity: 0.75; background: var(--tint); }
+
+.coach-view { display: grid; gap: 16px; }
+.coach-hero { border-left: 4px solid var(--me); }
+.coach-hero-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.coach-kicker { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--me); }
+.coach-hero h1 { margin: 2px 0 6px; font-size: 24px; }
+.coach-headline { margin: 6px 0 8px; font-size: 16px; font-weight: 600; }
+.coach-grid { display: grid; gap: 16px; }
+
+.drill-card.is-improved { border-color: var(--me); box-shadow: 0 0 0 1px var(--me); }
+.drill-layout { display: grid; grid-template-columns: 210px 1fr; gap: 18px; align-items: start; }
+@media (max-width: 720px) { .drill-layout { grid-template-columns: 1fr; } }
+.drill-court { margin: 0; display: grid; justify-items: center; gap: 6px; }
+.drill-svg { width: 100%; max-width: 210px; height: auto; border-radius: 10px; background: #0f172a; }
+.drill-svg-lbl { fill: #94a3b8; font-size: 11px; font-weight: 600; }
+@keyframes dash-flow { to { stroke-dashoffset: -24; } }
+@keyframes pulse-zone { 0%, 100% { opacity: 0.65; } 50% { opacity: 1; } }
+.drill-path-feed { animation: dash-flow 1.4s linear infinite; }
+.drill-path-goal { animation: dash-flow 1.1s linear infinite; }
+.drill-target-zone { animation: pulse-zone 2.2s ease-in-out infinite; }
+
+.drill-main { display: grid; gap: 10px; }
+.drill-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.drill-top h3 { margin: 0 0 4px; }
+.drill-prescription { margin: 0; font-size: 14px; color: var(--me); }
+.drill-steps { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 14px; color: var(--muted); }
+
+.coach-progress { display: grid; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--panel-2); }
+.coach-progress-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.coach-pill { font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 999px; }
+.coach-pill.improved { background: var(--tint); color: var(--me); border: 1px solid var(--me); }
+.coach-pill.trending { background: #e0f2fe; color: #0369a1; }
+.coach-pill.collecting, .coach-pill.steady { background: var(--bg); color: var(--muted); border: 1px solid var(--border); }
+
+.coach-bars { display: grid; gap: 6px; }
+.coach-bar-row { display: grid; grid-template-columns: 44px 1fr 112px; align-items: center; gap: 8px; }
+.coach-bar-row .num { text-align: right; font-variant-numeric: tabular-nums; }
+.coach-track { position: relative; height: 10px; border-radius: 999px; background: var(--border); }
+.coach-ci { position: absolute; top: 1px; height: 8px; border-radius: 999px; background: rgba(100, 116, 139, 0.35); }
+.coach-ci.after { background: rgba(20, 128, 106, 0.35); }
+.coach-dot { position: absolute; top: 50%; width: 12px; height: 12px; border-radius: 50%; transform: translate(-50%, -50%); border: 2px solid #fff; }
+.coach-dot.before { background: #64748b; }
+.coach-dot.after { background: var(--me); }
+
+.drill-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.drill-logger { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.drill-logger label { display: inline-flex; align-items: center; gap: 6px; }
+.drill-logger input { width: 64px; padding: 4px 8px; }
+.drill-sessions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.session-chip { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.session-chip.hit { background: var(--tint); border-color: var(--me); color: var(--me); font-weight: 600; }
+
+.coach-clip-box { display: grid; gap: 6px; padding: 8px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--border); }
+.coach-clip-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.coach-clip-actions { display: flex; gap: 10px; }
+.coach-clip-video { width: 100%; max-height: 280px; border-radius: 8px; background: #000; }

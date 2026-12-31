@@ -2,13 +2,19 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "./api/client";
 import type { MatchSegment, SourceVideo } from "./api/types";
 import { language, setLanguage } from "./i18n";
+import { CoachView } from "./components/CoachView";
 import { Library } from "./components/Library";
 import { MatchView } from "./components/MatchView";
 import { SourceView } from "./components/SourceView";
 
-type Selection = { kind: "source"; id: string } | { kind: "match"; id: string } | null;
+type Selection =
+  | { kind: "source"; id: string }
+  | { kind: "match"; id: string }
+  | { kind: "plan" }
+  | null;
 
 function readHash(): Selection {
+  if (window.location.hash === "#/plan") return { kind: "plan" };
   const m = window.location.hash.match(/^#\/(source|match)\/([\w-]+)/);
   return m ? { kind: m[1] as "source" | "match", id: m[2] } : null;
 }
@@ -53,11 +59,13 @@ export default function App() {
   }, [busy, refresh]);
 
   const select = (sel: Selection) => {
-    window.location.hash = sel ? `#/${sel.kind}/${sel.id}` : "";
+    window.location.hash = !sel ? "" : sel.kind === "plan" ? "#/plan" : `#/${sel.kind}/${sel.id}`;
     setSelection(sel);
   };
 
-  useEffect(() => { window.scrollTo(0, 0); }, [selection?.id]);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [selection]);
 
   const source = selection?.kind === "source" ? sources.find((s) => s.id === selection.id) : undefined;
   const match = selection?.kind === "match" ? matches.find((m) => m.id === selection.id) : undefined;
@@ -73,12 +81,16 @@ export default function App() {
       {backendDown && <p role="alert">No se puede conectar. Vuelve a intentarlo en unos segundos.</p>}
       {!selection && <Library sources={sources} matches={matches} loaded={loaded}
         onOpen={(kind, id) => select({ kind, id })}
+        onOpenPlan={() => select({ kind: "plan" })}
         onCreated={(id, jobId) => {
           setJobs((j) => ({ ...j, [id]: jobId }));
           void refresh();
           select({ kind: "source", id });
         }}/>}
       <main className="content">
+        {selection?.kind === "plan" && (
+          <CoachView onOpenMatch={(id) => select({ kind: "match", id })} />
+        )}
         {source && (
           <SourceView
             key={source.id}

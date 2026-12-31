@@ -308,6 +308,76 @@ export interface YouTubeCookiesStatus {
   source: "env" | "file" | null;
 }
 
+export interface CoachDiagram {
+  mode: "serve" | "receive" | "attack" | "rally";
+  from_pt: [number, number];
+  bounce_1: [number, number];
+  bounce_2: [number, number];
+  target_zone: [number, number, number, number];
+  spin: "back" | "top" | "neutral";
+  note: string;
+}
+
+export interface CoachProgress {
+  status: "collecting" | "improved" | "trending" | "steady";
+  before_ok: number;
+  before_n: number;
+  before_rate: number | null;
+  before_ci: [number, number] | null;
+  after_ok: number;
+  after_n: number;
+  after_rate: number | null;
+  after_ci: [number, number] | null;
+  after_matches: number;
+  min_matches: number;
+  min_opps: number;
+  prob_improved: number | null;
+}
+
+export interface CoachSession {
+  id: string;
+  date: string;
+  hits: number;
+  total: number;
+}
+
+export interface CoachExample {
+  match_id: string;
+  match_name: string;
+  rally: number;
+  serve: number;
+  start: number;
+  end: number;
+}
+
+export interface CoachDrill {
+  id: string;
+  pattern_id: string;
+  meta: Record<string, string>;
+  pinned: boolean;
+  created_at: string | null;
+  title: string;
+  focus_short: string;
+  prescription: string;
+  target_label: string;
+  target_hits: number;
+  target_total: number;
+  how_to: string[];
+  diagram: CoachDiagram;
+  sessions: CoachSession[];
+  progress: CoachProgress;
+  examples: CoachExample[];
+}
+
+export interface CoachPlan {
+  week: string;
+  match_count: number;
+  headline: string;
+  total_sessions: number;
+  completed_count: number;
+  drills: CoachDrill[];
+}
+
 export const api = {
   scenes: (id: string) => request<Scenes>("GET", `/api/matches/${id}/scenes`),
   bodies: (id: string) => request<Record<"me" | "rival", Body>>("GET", `/api/matches/${id}/scenes/bodies`),
@@ -456,4 +526,26 @@ export const api = {
     request<CalibrationResult>("PUT", `/api/matches/${id}/calibration`, cfg),
   calibrationPreview: (id: string, cfg: CalibrationConfig, kind: "table" | "overlay" | "scoreboard") =>
     postImage(`/api/matches/${id}/calibration/preview?kind=${kind}`, cfg),
+
+  coachPlan: (lang: "es" | "en" = "es") => request<CoachPlan>("GET", `/api/coach/plan?lang=${lang}`),
+  refreshCoachPlan: (lang: "es" | "en" = "es") =>
+    request<CoachPlan>("POST", `/api/coach/plan/refresh?lang=${lang}`),
+  pinCoachDrill: (
+    pattern_id: string,
+    meta?: Record<string, string>,
+    lang: "es" | "en" = "es",
+  ) => request<CoachPlan>("POST", `/api/coach/drills/pin?lang=${lang}`, { pattern_id, meta }),
+  dismissCoachDrill: (drillId: string, lang: "es" | "en" = "es") =>
+    request<CoachPlan>("DELETE", `/api/coach/drills/${encodeURIComponent(drillId)}?lang=${lang}`),
+  logCoachSession: (
+    drillId: string,
+    hits: number,
+    total: number,
+    lang: "es" | "en" = "es",
+  ) =>
+    request<CoachPlan>(
+      "POST",
+      `/api/coach/drills/${encodeURIComponent(drillId)}/session?lang=${lang}`,
+      { hits, total },
+    ),
 };
