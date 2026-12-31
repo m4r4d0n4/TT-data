@@ -1,20 +1,42 @@
 import { useEffect, useState } from "react";
-import { ApiError, api, type ExportMatchStatus, type MatchReport } from "../api/client";
+import {
+  ApiError,
+  api,
+  type ExportMatchStatus,
+  type HighlightsPreview,
+  type MatchReport,
+  type ReportRally,
+} from "../api/client";
 import type { JobStatus } from "../api/types";
 import { t as translate } from "../i18n";
+import { fmtTime } from "../util/time";
 import { JobBar } from "./JobBar";
 
-/** Condensed broadcast-style MP4 match exporter with live TV scorebug & serve indicator. */
-export function ExportMatch({ id, report }: { id: string; report: MatchReport }) {
+type Mode = "highlights" | "full";
+type Play = (title: string, rallies: ReportRally[]) => void;
+
+/** Condensed match & best-rallies Reel exporter (16:9 or 9:16 vertical) with live TV scorebug. */
+export function ExportMatch({ id, report, play }: { id: string; report: MatchReport; play: Play }) {
   const played = report.rallies.filter(r => r.winner !== "none");
   const hasWinners = played.some(r => r.winner === "me" || r.winner === "rival");
+  const hasMyWins = played.some(r => r.winner === "me");
 
   const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<Mode>("highlights");
   const [playerName, setPlayerName] = useState(() => translate("Tú"));
   const [rivalName, setRivalName] = useState(() => translate("Rival"));
   const [showScore, setShowScore] = useState(hasWinners);
-  const [status, setStatus] = useState<ExportMatchStatus | null>(null);
-  const [job, setJob] = useState<JobStatus | null>(null);
+
+  // Best-rallies reel options
+  const [topN, setTopN] = useState<5 | 8 | 12>(8);
+  const [onlyWon, setOnlyWon] = useState(true);
+  const [vertical, setVertical] = useState(false);
+  const [preview, setPreview] = useState<HighlightsPreview | null>(null);
+
+  const [fullStatus, setFullStatus] = useState<ExportMatchStatus | null>(null);
+  const [fullJob, setFullJob] = useState<JobStatus | null>(null);
+  const [reelStatus, setReelStatus] = useState<ExportMatchStatus | null>(null);
+  const [reelJob, setReelJob] = useState<JobStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -28,8 +50,16 @@ export function ExportMatch({ id, report }: { id: string; report: MatchReport })
     api.exportMatchStatus(id).then(
       s => {
         if (!current) return;
-        setStatus(s);
-        setJob(s.job);
+        setFullStatus(s);
+        setFullJob(s.job);
+      },
+      () => {},
+    );
+    api.exportHighlightsStatus(id).then(
+      s => {
+        if (!current) return;
+        setReelStatus(s);
+        setReelJob(s.job);
       },
       () => {},
     );
@@ -38,19 +68,43 @@ export function ExportMatch({ id, report }: { id: string; report: MatchReport })
     };
   }, [id, open]);
 
+  useEffect(() => {
+    if (!open || mode !== "highlights") return;
+    let current = true;
+    api.highlightsPreview(id, topN, hasMyWins && onlyWon).then(
+      data => {
+        if (current) setPreview(data);
+      },
+      () => {
+        if (current) setPreview(null);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [id, open, mode, topN, onlyWon, hasMyWins]);
+
+  const status = mode === "highlights" ? reelStatus : fullStatus;
+  const job = mode === "highlights" ? reelJob : fullJob;
   const active = job && (job.status === "queued" || job.status === "running");
 
   useEffect(() => {
     if (!active || !job) return;
     let current = true;
+    const isReel = mode === "highlights";
     const timer = window.setInterval(async () => {
       try {
         const next = await api.job(job.job_id);
         if (!current) return;
-        setJob(next);
+        if (isReel) setReelJob(next);
+        else setFullJob(next);
         if (next.status === "completed" || next.status === "failed") {
-          const fresh = await api.exportMatchStatus(id);
-          if (current) setStatus(fresh);
+          const fresh = isReel
+            ? await api.exportHighlightsStatus(id)
+            : await api.exportMatchStatus(id);
+          if (!current) return;
+          if (isReel) setReelStatus(fresh);
+          else setFullStatus(fresh);
         }
       } catch {
         // transient poll error
@@ -60,7 +114,7 @@ export function ExportMatch({ id, report }: { id: string; report: MatchReport })
       current = false;
       window.clearInterval(timer);
     };
-  }, [active, job, id]);
+  }, [active, job, id, mode]);
 
   if (!played.length) return null;
 
@@ -68,17 +122,32 @@ export function ExportMatch({ id, report }: { id: string; report: MatchReport })
     1,
     Math.round(played.reduce((acc, r) => acc + Math.max(0.5, r.end - r.start + 1.3), 0) / 60),
   );
+  const previewRallies = (preview?.items ?? [])
+    .map(it => report.rallies[it.rally])
+    .filter(Boolean);
 
   async function start() {
     setBusy(true);
     setError("");
     try {
-      const created = await api.startExportMatch(id, {
-        player_name: playerName.trim() || "Tú",
-        rival_name: rivalName.trim() || "Rival",
-        show_score: hasWinners && showScore,
-      });
-      setJob(created);
+      if (mode === "highlights") {
+        const created = await api.startExportHighlights(id, {
+          player_name: playerName.trim() || translate("Tú"),
+          rival_name: rivalName.trim() || translate("Rival"),
+          show_score: hasWinners && showScore,
+          top_n: topN,
+          only_won: hasMyWins && onlyWon,
+          vertical,
+        });
+        setReelJob(created);
+      } else {
+        const created = await api.startExportMatch(id, {
+          player_name: playerName.trim() || translate("Tú"),
+          rival_name: rivalName.trim() || translate("Rival"),
+          show_score: hasWinners && showScore,
+        });
+        setFullJob(created);
+      }
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "No se pudo iniciar la exportación.");
     } finally {
@@ -86,7 +155,12 @@ export function ExportMatch({ id, report }: { id: string; report: MatchReport })
     }
   }
 
-  const sizeMb = status?.size_bytes ? Math.max(1, Math.round(status.size_bytes / (1024 * 1024))) : null;
+  const sizeMb = status?.size_bytes
+    ? Math.max(1, Math.round(status.size_bytes / (1024 * 1024)))
+    : null;
+  const downloadHref =
+    mode === "highlights" ? api.exportHighlightsUrl(id) : api.exportMatchUrl(id);
+  const fallbackName = mode === "highlights" ? "reel.mp4" : "partido.mp4";
 
   return (
     <details
@@ -95,15 +169,122 @@ export function ExportMatch({ id, report }: { id: string; report: MatchReport })
       onToggle={e => setOpen((e.currentTarget as HTMLDetailsElement).open)}
     >
       <summary>
-        <span>Exportar partido editado (MP4)</span>
+        <span>Exportar vídeo / Reel (MP4)</span>
         <span className="muted small">
-          {`${played.length} jugadas · ~${estMin} min`}
+          {`Mejores jugadas o partido completo (~${estMin} min)`}
         </span>
       </summary>
       <div className="export-body">
-        <p className="muted small">
-          Recorta todos los tiempos muertos y monta un MP4 continuo con el marcador TV y la bolita de saque abajo a la izquierda.
-        </p>
+        <div className="choices two" role="group" aria-label="Tipo de vídeo">
+          <button
+            type="button"
+            aria-pressed={mode === "highlights"}
+            onClick={() => {
+              setMode("highlights");
+              setError("");
+            }}
+          >
+            Mejores jugadas (Reel)
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === "full"}
+            onClick={() => {
+              setMode("full");
+              setError("");
+            }}
+          >
+            Partido completo
+          </button>
+        </div>
+
+        {mode === "highlights" ? (
+          <>
+            <p className="muted small">
+              Elige automáticamente los puntos más largos, rápidos y decisivos del partido, listos para compartir.
+            </p>
+            <div className="export-options">
+              <div className="choices three" role="group" aria-label="Número de jugadas">
+                {([5, 8, 12] as const).map(n => (
+                  <button
+                    key={n}
+                    type="button"
+                    aria-pressed={topN === n}
+                    disabled={!!active || busy}
+                    onClick={() => setTopN(n)}
+                  >
+                    {`Top ${n}`}
+                  </button>
+                ))}
+              </div>
+              <div className="choices two" role="group" aria-label="Formato del vídeo">
+                <button
+                  type="button"
+                  aria-pressed={!vertical}
+                  disabled={!!active || busy}
+                  onClick={() => setVertical(false)}
+                >
+                  Horizontal 16:9
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={vertical}
+                  disabled={!!active || busy}
+                  onClick={() => setVertical(true)}
+                >
+                  Vertical 9:16 (Reels)
+                </button>
+              </div>
+            </div>
+            {hasMyWins && (
+              <label className="export-check">
+                <input
+                  type="checkbox"
+                  checked={onlyWon}
+                  disabled={!!active || busy}
+                  onChange={e => setOnlyWon(e.target.checked)}
+                />{" "}
+                Solo puntos ganados por ti
+              </label>
+            )}
+            {preview && preview.items.length > 0 && (
+              <div className="reel-preview">
+                <div className="reel-preview-head">
+                  <span className="muted small">
+                    {`Selección actual: ${preview.items.length} jugadas (~${Math.round(preview.duration_sec)} s)`}
+                  </span>
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() => play("Mejores jugadas", previewRallies)}
+                  >
+                    ▶ Ver antes de exportar
+                  </button>
+                </div>
+                <div className="opening-chips">
+                  {preview.items.map((it, idx) => {
+                    const r = report.rallies[it.rally];
+                    return (
+                      <button
+                        key={it.rally}
+                        type="button"
+                        disabled={!r}
+                        onClick={() => r && play(`Mejor jugada #${idx + 1}`, [r])}
+                      >
+                        {`#${idx + 1} · ${it.strokes} golpes · ${fmtTime(it.serve)}`}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </>
+        ) : (
+          <p className="muted small">
+            Recorta todos los tiempos muertos y monta un MP4 continuo con el marcador TV y la bolita de saque abajo a la izquierda.
+          </p>
+        )}
+
         <div className="export-names">
           <label>
             <span>Tu nombre</span>
@@ -144,20 +325,24 @@ export function ExportMatch({ id, report }: { id: string; report: MatchReport })
           <button
             type="button"
             className="primary"
-            disabled={!!active || busy}
+            disabled={!!active || busy || (mode === "highlights" && !preview?.items.length)}
             onClick={start}
           >
             {active
               ? "Generando vídeo…"
-              : status?.ready
-                ? "Volver a generar vídeo"
-                : `Generar vídeo (${played.length} jugadas)`}
+              : mode === "highlights"
+                ? status?.ready
+                  ? "Volver a crear Reel"
+                  : `Crear Reel (${preview?.items.length ?? topN} jugadas)`
+                : status?.ready
+                  ? "Volver a generar vídeo"
+                  : `Generar vídeo (${played.length} jugadas)`}
           </button>
           {status?.ready && !active && (
             <a
               className="button-link"
-              href={api.exportMatchUrl(id)}
-              download={status.filename ?? "partido.mp4"}
+              href={downloadHref}
+              download={status.filename ?? fallbackName}
             >
               {sizeMb ? `⬇ Descargar MP4 (${sizeMb} MB)` : "⬇ Descargar MP4"}
             </a>

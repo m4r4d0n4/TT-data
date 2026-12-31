@@ -205,7 +205,7 @@ export function Report({id, video, detail}: { id: string; video: RefObject<HTMLM
     </div>}
     {!detail && <Highlights report={report} play={open}/>}
     {!detail && <Opening report={report} detail={false} play={open}/>}
-    {!detail && <ExportMatch id={id} report={report}/>}
+    {!detail && <ExportMatch id={id} report={report} play={open}/>}
     {!!unknown.length && <>
       <p>{known.length ? <>Se sabe quién gana <strong>{known.length}</strong> de {played.length} jugadas.</> :
         <>En este partido no se lee el marcador. Di quién gana cada jugada y saldrán los números.</>}</p>
