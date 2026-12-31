@@ -11,6 +11,7 @@ import torch
 from torch.export.passes import move_to_device_pass
 
 from tt_data.config import Settings
+from tt_data.device import torch_device
 
 REVISION = "1a64bf6488f3a142f733e73e8de00bfecf044b23"
 SOURCE = f"https://raw.githubusercontent.com/KieDani/UpliftingTableTennis/{REVISION}/balldetection/models/wasb.py"
@@ -63,7 +64,7 @@ def install(tmp):
     output = dest / "utt-wasb.pt2"
     torch.export.save(program, output, extra_files={"size": f"{w} {h}"})
     # Verify on the GPU: full-resolution activations need several GB of memory.
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = torch_device()
     loaded = move_to_device_pass(torch.export.load(output), device).module()
     net.to(device)
     with torch.inference_mode():

@@ -86,7 +86,7 @@ def install_selected(
             print(f"[{name}] already installed — skipping (use --force to reinstall)")
             continue
         if name in GPU_ONLY and not torch_ok:
-            print(f"[{name}] requires PyTorch / GPU image — skipping")
+            print(f"[{name}] requires PyTorch (--extra gpu / GPU image) — skipping")
             continue
         todo.append(name)
 

@@ -72,3 +72,35 @@ def test_rackets_skipped_when_bodies_not_installed(tmp_path, monkeypatch):
     done = mod.install_selected(["rackets"], data_dir=tmp_path)
     assert done == []
     assert ran == []
+
+
+def test_mps_installs_table_and_wasb_without_cuda(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    mod = _load_script()
+    ran: list[str] = []
+
+    fake_torch = SimpleNamespace(
+        cuda=SimpleNamespace(is_available=lambda: False),
+        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: True)),
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(mod, "_has_torch", lambda: True)
+    monkeypatch.setattr(
+        mod,
+        "_download_utt_zip",
+        lambda dest: (dest.write_bytes(b"zip"), dest)[-1],
+    )
+    monkeypatch.setattr(mod, "_run_script", lambda name, _extra=None: ran.append(name))
+
+    done = mod.install_selected(["table", "wasb"], data_dir=tmp_path)
+    assert done == ["table", "wasb"]
+    assert ran == ["install_table.py", "install_wasb.py"]
+
+
+def test_install_wasb_uses_shared_torch_device():
+    wasb_script = Path(__file__).resolve().parents[1] / "scripts" / "install_wasb.py"
+    source = wasb_script.read_text(encoding="utf-8")
+    assert "torch_device" in source
+    assert "torch.cuda.is_available()" not in source
