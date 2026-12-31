@@ -41,12 +41,12 @@ TT-data turns raw tripod or tournament recordings into automatic match stats, fu
 
 ## Requirements
 
-- **OS:** Linux (tested on Ubuntu/Mint with NVIDIA CUDA; macOS/Windows work with Docker CPU or the manual CPU setup).
-- **With Docker (recommended):** [Docker](https://docs.docker.com/get-docker/) + Docker Compose (and [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) for GPU acceleration).
-- **Without Docker:** Python 3.12+ with [`uv`](https://docs.astral.sh/uv/) and Node.js 18.19+ (`npm`).
-- **GPU (recommended):** NVIDIA GPU with CUDA (tested on an **RTX 3060 12 GB**).
+- **OS:** Linux (tested on Ubuntu/Mint with NVIDIA CUDA), macOS (Apple Silicon native acceleration with PyTorch MPS + VideoToolbox; Docker on macOS runs CPU-only), or Windows (Docker CPU or manual CPU setup).
+- **With Docker (recommended on Linux):** [Docker](https://docs.docker.com/get-docker/) + Docker Compose (and [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) for GPU acceleration).
+- **Without Docker (recommended on Apple Silicon):** Python 3.12+ with [`uv`](https://docs.astral.sh/uv/) and Node.js 18.19+ (`npm`).
+- **GPU (recommended):** NVIDIA GPU with CUDA (tested on an **RTX 3060 12 GB**) or **Apple Silicon** (M1–M4 via native macOS PyTorch MPS + VideoToolbox hardware encoding).
   - Without a GPU, video import, manual calibration, classic ball tracking, and reports still run on CPU, though slower and less accurate.
-  - System `ffmpeg` and `deno` are **not** required: `imageio-ffmpeg` and PyPI `deno` are bundled automatically.
+  - System `ffmpeg` and `deno` are **not** required: `imageio-ffmpeg` and PyPI `deno` are bundled automatically (including VideoToolbox on macOS arm64).
 
 ---
 
@@ -84,7 +84,7 @@ Open **http://127.0.0.1:8000** in your browser.
 git clone https://github.com/m4r4d0n4/TT-data.git
 cd TT-data
 
-# Backend (add --extra gpu if you have an NVIDIA GPU with CUDA)
+# Backend (add --extra gpu for NVIDIA CUDA or Apple Silicon MPS)
 cd backend
 uv sync --extra gpu          # CPU-only: uv sync
 
