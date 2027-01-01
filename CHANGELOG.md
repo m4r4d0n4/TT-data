@@ -4,6 +4,14 @@ All notable changes to **TT-data** are documented here. This project follows [Se
 - `0.X.0` — new user-facing features or major pipeline upgrades.
 - `0.X.Y` — bug fixes, performance tweaks, and small polish.
 
+## [0.4.1] — 2027-01-01
+
+### Added
+- **Apple Silicon (macOS) Phase 1 acceleration (PR #2 by `@egze`):** shared `cuda → mps → cpu` PyTorch device helper (`device.py`), native MPS acceleration for WASB ball tracking, YOLO pose, and player finder (FP32 default with exact parity, MPS batch cap at 8 + `torch.mps.empty_cache()` keeping Metal memory comfortable on 16 GB Macs), `/api/health` reporting Apple Silicon MPS, and `h264_videotoolbox` hardware encoding (`codec.py`) across `ingest`, `reel`, and `broadcast` (including `build_3d_rally_video`) with automatic `libx264` fallback. Linux/CUDA behavior remains unchanged.
+
+### Fixed
+- **English UI localization (PR #3 by `@egze`):** fixed untranslated backend job progress messages (`JobBar`), match status labels (`Library`, `SegmentList`), split JSX labels (`Calibrator`, `LivePlayer`), singular/plural forms (`ExportMatch`, `Shots`), and added ~30 missing English entries in `en.ts`.
+
 ## [0.4.0] — 2026-12-31
 
 ### Added
