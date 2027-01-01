@@ -249,7 +249,7 @@ export function Calibrator({ match, frameTime, onSaved }: Props) {
             setResult(null);
           }}
         >
-          Borrar {mode === "player" ? "caja" : "puntos"}
+          {mode === "player" ? "Borrar caja" : "Borrar puntos"}
         </button>
       </div>
       <p className="muted small">{MODE_INFO[mode].help} Arrastra un punto para ajustarlo.</p>

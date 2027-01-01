@@ -9,7 +9,13 @@ export function JobBar({ job }: { job: JobStatus | null }) {
         <div className="job-fill" style={{ width: `${pct}%` }} />
       </div>
       <span>
-        {job.status === "failed" ? `Error: ${job.error}` : `${job.message} (${pct}%)`}
+        {job.status === "failed" ? (
+          `Error: ${job.error}`
+        ) : (
+          <>
+            {job.message} ({pct}%)
+          </>
+        )}
       </span>
     </div>
   );
