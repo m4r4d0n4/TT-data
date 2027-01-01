@@ -75,3 +75,29 @@ def test_gpu_info_mps_uses_sysctl_brand_and_fallback(monkeypatch):
     monkeypatch.setattr(subprocess, "run", raise_oserror)
     assert device.gpu_info() == (True, "Apple Silicon (MPS)")
     device._mps_device_name.cache_clear()
+
+
+def test_batch_size_and_empty_cache_only_act_on_mps(monkeypatch):
+    cleared = []
+    fake_mps = SimpleNamespace(
+        cuda=SimpleNamespace(is_available=lambda: False),
+        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: True)),
+        mps=SimpleNamespace(empty_cache=lambda: cleared.append("mps")),
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_mps)
+    assert device.batch_size(16) == 8
+    assert device.batch_size(4) == 4
+    device.empty_cache()
+    assert cleared == ["mps"]
+
+    # CUDA keeps full default batch size and skips mps.empty_cache().
+    monkeypatch.setitem(sys.modules, "torch", _fake_torch(cuda=True, mps=True))
+    assert device.batch_size(16) == 16
+    device.empty_cache()
+    assert cleared == ["mps"]
+
+    # CPU keeps default batch size and skips mps.empty_cache().
+    monkeypatch.setitem(sys.modules, "torch", _fake_torch(cuda=False, mps=False))
+    assert device.batch_size(16) == 16
+    device.empty_cache()
+    assert cleared == ["mps"]

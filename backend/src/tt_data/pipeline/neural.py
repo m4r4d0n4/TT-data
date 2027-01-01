@@ -63,6 +63,8 @@ def detect(triples, weights):
             if dev == "cuda":
                 x = x.half().to(memory_format=torch.channels_last)
             heat = _load(weights, dev)(x)[:, 0].float().cpu().numpy()
+            del x
+            device.empty_cache()
     except (ImportError, OSError, RuntimeError) as exc:
         raise Unavailable(str(exc)) from exc
     return [peak(h) for h in heat]
@@ -258,11 +260,12 @@ def scan(path, corners, start, end, weights, sample=None, trail=None):
 
         def flush(last=False):
             nonlocal probed, decided, released
+            batch_limit = device.batch_size(BATCH)
             points.extend([None] * (len(crops) - len(points)))
             usable = len(crops) - 1  # the last frame has no successor yet
             while True:
-                probes = list(range(probed, usable, PROBE))[:BATCH]
-                if not probes or (len(probes) < BATCH and not last):
+                probes = list(range(probed, usable, PROBE))[:batch_limit]
+                if not probes or (len(probes) < batch_limit and not last):
                     break
                 run(probes)
                 probed = probes[-1] + PROBE
@@ -274,9 +277,9 @@ def scan(path, corners, start, end, weights, sample=None, trail=None):
                 if i not in seen and any(moving(k) for k in near):
                     queue.append(i)
             decided = max(decided, limit)
-            while queue and (last or len(queue) >= BATCH):
-                run(queue[:BATCH])
-                del queue[:BATCH]
+            while queue and (last or len(queue) >= batch_limit):
+                run(queue[:batch_limit])
+                del queue[:batch_limit]
             keep = min([decided, probed, *queue[:1]]) - 1
             for i in range(released, keep):
                 crops[i] = None

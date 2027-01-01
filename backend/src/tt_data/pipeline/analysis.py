@@ -93,7 +93,7 @@ def watcher(weights, right, duration, progress, skeletons, warnings):
     """
     due = told = 0.0
     network = pose.choose()
-    batch_size = max(1, pose.BATCH)
+    batch_size = max(1, pose.batch_size())
     batch_times, batch_images = [], []
 
     def flush():

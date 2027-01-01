@@ -64,6 +64,7 @@ def test_pose_choose_and_mps_uses_fp32_with_explicit_device(tmp_path, monkeypatc
 
     monkeypatch.setattr(device, "torch_device", lambda: "mps")
     assert pose.choose() == pose.BEST
+    assert pose.batch_size() == 8
     pose.estimate_batch([np.zeros((50, 100, 3), dtype=np.uint8)], tmp_path, True, pose.BEST)
     assert calls[-1] == {
         "verbose": False,
@@ -73,7 +74,11 @@ def test_pose_choose_and_mps_uses_fp32_with_explicit_device(tmp_path, monkeypatc
         "device": "mps",
     }
 
+    monkeypatch.setattr(device, "torch_device", lambda: "cuda")
+    assert pose.batch_size() == pose.BATCH
+
     monkeypatch.setattr(device, "torch_device", lambda: "cpu")
     assert pose.choose() == pose.QUICK
+    assert pose.batch_size() == pose.BATCH
     pose.estimate_batch([np.zeros((50, 100, 3), dtype=np.uint8)], tmp_path, True, pose.QUICK)
     assert calls[-1]["device"] == "cpu" and calls[-1]["half"] is False

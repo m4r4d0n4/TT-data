@@ -25,6 +25,11 @@ def choose():
     return BEST if device.has_accelerator() else QUICK
 
 
+def batch_size() -> int:
+    """Effective pose batch size (16 on CUDA, capped to 8 on MPS)."""
+    return device.batch_size(BATCH)
+
+
 @lru_cache(maxsize=2)
 def _load(weights):
     from ultralytics import YOLO
@@ -75,10 +80,13 @@ def estimate_batch(images, folder, right, network=QUICK):
         results = _load(folder / name).predict(
             list(images), verbose=False, conf=0.4, imgsz=width, half=half, device=dev
         )
-    return [
-        _extract_people(res, img.shape[0], img.shape[1], right)
-        for res, img in zip(results, images, strict=True)
-    ]
+        extracted = [
+            _extract_people(res, img.shape[0], img.shape[1], right)
+            for res, img in zip(results, images, strict=True)
+        ]
+        del results
+        device.empty_cache()
+    return extracted
 
 
 def estimate(image, folder, right, network=QUICK):

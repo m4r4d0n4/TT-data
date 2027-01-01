@@ -31,6 +31,25 @@ def use_half(device: str | None = None) -> bool:
     return dev == "cuda"
 
 
+def batch_size(default: int, *, mps: int = 8) -> int:
+    """Cap batch size on MPS to keep unified memory comfortable on 16 GB Macs."""
+    return min(default, mps) if torch_device() == "mps" else default
+
+
+def empty_cache() -> None:
+    """Release idle MPS cache buffers so alternating models don't pile up memory."""
+    if torch_device() != "mps":
+        return
+    try:
+        import torch
+
+        mps = getattr(torch.backends, "mps", None)
+        if mps is not None and mps.is_available():
+            torch.mps.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 @lru_cache(maxsize=1)
 def _mps_device_name() -> str:
     brand = "Apple Silicon"
