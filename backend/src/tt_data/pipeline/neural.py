@@ -9,6 +9,8 @@ from threading import Event, Lock, Thread
 import cv2
 import numpy as np
 
+from tt_data import device
+
 from .calibration import TableCalibration, zone_of
 from .occlusion import recover
 
@@ -32,13 +34,16 @@ class Unavailable(RuntimeError):
 
 
 @lru_cache(maxsize=1)
-def _load(weights):
+def _load(weights, dev):
     import torch
     from torch.export.passes import move_to_device_pass
 
-    program = move_to_device_pass(torch.export.load(weights), "cuda")
-    # Half precision and channels-last run 25 % faster than autocast on an RTX 3060.
-    return program.module().half().to(memory_format=torch.channels_last)
+    program = move_to_device_pass(torch.export.load(weights), dev)
+    module = program.module()
+    if dev == "cuda":
+        # Half precision and channels-last run 25 % faster than autocast on an RTX 3060.
+        return module.half().to(memory_format=torch.channels_last)
+    return module
 
 
 def detect(triples, weights):
@@ -46,15 +51,20 @@ def detect(triples, weights):
     try:
         import torch
 
-        if not weights.is_file() or not torch.cuda.is_available():
+        dev = device.torch_device()
+        if not weights.is_file() or dev == "cpu":
             raise Unavailable("Faltan los pesos o la GPU")
         batch = np.stack([np.concatenate(t, axis=2) for t in triples])
         with _lock, torch.inference_mode():
-            x = torch.from_numpy(batch).cuda().permute(0, 3, 1, 2).float() / 255
+            x = torch.from_numpy(batch).to(dev).permute(0, 3, 1, 2).float() / 255
             mean = x.new_tensor([0.485, 0.456, 0.406] * 3).view(1, 9, 1, 1)
             std = x.new_tensor([0.229, 0.224, 0.225] * 3).view(1, 9, 1, 1)
-            x = ((x - mean) / std).half().to(memory_format=torch.channels_last)
-            heat = _load(weights)(x)[:, 0].float().cpu().numpy()
+            x = (x - mean) / std
+            if dev == "cuda":
+                x = x.half().to(memory_format=torch.channels_last)
+            heat = _load(weights, dev)(x)[:, 0].float().cpu().numpy()
+            del x
+            device.empty_cache()
     except (ImportError, OSError, RuntimeError) as exc:
         raise Unavailable(str(exc)) from exc
     return [peak(h) for h in heat]
@@ -250,11 +260,12 @@ def scan(path, corners, start, end, weights, sample=None, trail=None):
 
         def flush(last=False):
             nonlocal probed, decided, released
+            batch_limit = device.batch_size(BATCH)
             points.extend([None] * (len(crops) - len(points)))
             usable = len(crops) - 1  # the last frame has no successor yet
             while True:
-                probes = list(range(probed, usable, PROBE))[:BATCH]
-                if not probes or (len(probes) < BATCH and not last):
+                probes = list(range(probed, usable, PROBE))[:batch_limit]
+                if not probes or (len(probes) < batch_limit and not last):
                     break
                 run(probes)
                 probed = probes[-1] + PROBE
@@ -266,9 +277,9 @@ def scan(path, corners, start, end, weights, sample=None, trail=None):
                 if i not in seen and any(moving(k) for k in near):
                     queue.append(i)
             decided = max(decided, limit)
-            while queue and (last or len(queue) >= BATCH):
-                run(queue[:BATCH])
-                del queue[:BATCH]
+            while queue and (last or len(queue) >= batch_limit):
+                run(queue[:batch_limit])
+                del queue[:batch_limit]
             keep = min([decided, probed, *queue[:1]]) - 1
             for i in range(released, keep):
                 crops[i] = None

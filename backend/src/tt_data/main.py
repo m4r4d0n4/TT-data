@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
+from tt_data import device
 from tt_data.config import Settings
 from tt_data.jobs import JobManager, ProgressCallback
 from tt_data.models import (
@@ -65,14 +66,7 @@ JPEG = "image/jpeg"
 
 
 def _gpu_info() -> tuple[bool, str | None]:
-    try:
-        import torch
-
-        if torch.cuda.is_available():
-            return True, torch.cuda.get_device_name(0)
-    except Exception:  # noqa: BLE001
-        pass
-    return False, None
+    return device.gpu_info()
 
 
 def create_app(

@@ -43,12 +43,12 @@ TT-data convierte grabaciones con trípode o directos largos de torneo en estad�
 
 ## Requisitos
 
-- **Sistema operativo:** Linux (probado en Ubuntu/Mint con CUDA; macOS/Windows funcionan con Docker CPU o instalación manual sin GPU).
-- **Con Docker (recomendado):** [Docker](https://docs.docker.com/get-docker/) + Docker Compose (y [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) para aceleración por GPU).
-- **Sin Docker:** Python 3.12+ con [`uv`](https://docs.astral.sh/uv/) y Node.js 18.19+ (`npm`).
-- **GPU (recomendada):** NVIDIA con CUDA (probado en una **RTX 3060 de 12 GB**).
+- **Sistema operativo:** Linux (probado en Ubuntu/Mint con CUDA), macOS (aceleración nativa en Apple Silicon con PyTorch MPS + VideoToolbox; Docker en macOS corre solo en CPU) o Windows (Docker CPU o instalación manual sin GPU).
+- **Con Docker (recomendado en Linux):** [Docker](https://docs.docker.com/get-docker/) + Docker Compose (y [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) para aceleración por GPU).
+- **Sin Docker (recomendado en Apple Silicon):** Python 3.12+ con [`uv`](https://docs.astral.sh/uv/) y Node.js 18.19+ (`npm`).
+- **GPU (recomendada):** NVIDIA con CUDA (probado en una **RTX 3060 de 12 GB**) o **Apple Silicon** (M1–M4 en macOS nativo con PyTorch MPS + codificación por hardware VideoToolbox).
   - Sin GPU siguen funcionando la importación, calibración manual, seguimiento clásico de bola e informes, aunque más lentos y menos precisos.
-  - No hace falta instalar `ffmpeg` ni `deno` en el sistema: van incluidos automáticamente.
+  - No hace falta instalar `ffmpeg` ni `deno` en el sistema: van incluidos automáticamente (incluido VideoToolbox en macOS arm64).
 
 ---
 
@@ -86,7 +86,7 @@ Abre **http://127.0.0.1:8000** en el navegador.
 git clone https://github.com/m4r4d0n4/TT-data.git
 cd TT-data
 
-# Backend (usa --extra gpu si tienes GPU NVIDIA con CUDA)
+# Backend (usa --extra gpu con GPU NVIDIA CUDA o Apple Silicon MPS)
 cd backend
 uv sync --extra gpu          # Solo CPU: uv sync
 

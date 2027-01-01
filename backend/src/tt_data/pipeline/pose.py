@@ -5,6 +5,8 @@ from threading import Lock
 
 import numpy as np
 
+from tt_data import device
+
 _lock = Lock()
 
 
@@ -15,17 +17,17 @@ BATCH = 16
 
 
 def _use_half() -> bool:
-    try:
-        import torch
-
-        return bool(torch.cuda.is_available())
-    except ImportError:
-        return False
+    return device.use_half()
 
 
 def choose():
     """The best network, unless there is no GPU: it would take hours."""
-    return BEST if _use_half() else QUICK
+    return BEST if device.has_accelerator() else QUICK
+
+
+def batch_size() -> int:
+    """Effective pose batch size (16 on CUDA, capped to 8 on MPS)."""
+    return device.batch_size(BATCH)
 
 
 @lru_cache(maxsize=2)
@@ -72,15 +74,19 @@ def estimate_batch(images, folder, right, network=QUICK):
     if not images:
         return []
     name, width = network
+    dev = device.torch_device()
     half = _use_half()
     with _lock:
         results = _load(folder / name).predict(
-            list(images), verbose=False, conf=0.4, imgsz=width, half=half
+            list(images), verbose=False, conf=0.4, imgsz=width, half=half, device=dev
         )
-    return [
-        _extract_people(res, img.shape[0], img.shape[1], right)
-        for res, img in zip(results, images, strict=True)
-    ]
+        extracted = [
+            _extract_people(res, img.shape[0], img.shape[1], right)
+            for res, img in zip(results, images, strict=True)
+        ]
+        del results
+        device.empty_cache()
+    return extracted
 
 
 def estimate(image, folder, right, network=QUICK):

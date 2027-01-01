@@ -18,6 +18,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from tt_data.pipeline import overlay, scene3d
+from tt_data.pipeline.codec import h264_encoder_args
 from tt_data.pipeline.ingest import ffmpeg_exe
 from tt_data.pipeline.reel import MIN_CLIP_SEC, safe_filename
 
@@ -626,14 +627,7 @@ def _render_clip_with_overlay(
         else:
             cmd += ["-map", "0:v:0", "-an"]
         cmd += [
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "23",
-            "-pix_fmt",
-            "yuv420p",
+            *h264_encoder_args(crf=23, ffmpeg=exe),
             "-video_track_timescale",
             "90000",
             "-movflags",
@@ -1052,14 +1046,7 @@ def _render_clips(
                 cmd += ["-an"]
 
             cmd += [
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "23",
-                "-pix_fmt",
-                "yuv420p",
+                *h264_encoder_args(crf=23, ffmpeg=exe),
                 "-video_track_timescale",
                 "90000",
                 "-movflags",

@@ -191,3 +191,14 @@ def test_errors(client: TestClient) -> None:
         "/api/matches", json={"source_id": "x", "name": "a", "start_sec": 10, "end_sec": 5}
     )
     assert r.status_code == 422
+
+
+def test_health_reports_mps_accelerator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tt_data import device
+
+    monkeypatch.setattr(device, "gpu_info", lambda: (True, "Apple M4 (MPS)"))
+    app = create_app(Settings.from_data_dir(tmp_path / "data"), detector=_NoDetector())
+    with TestClient(app) as client:
+        data = client.get("/api/health").json()
+        assert data["gpu_available"] is True
+        assert data["gpu_name"] == "Apple M4 (MPS)"

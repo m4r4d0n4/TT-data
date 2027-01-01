@@ -115,3 +115,91 @@ def test_video_frames_handles_early_break_and_bad_video(tmp_path):
         neural._video_frames(tmp_path / "missing.mp4", 0, 5),
     ):
         pass
+
+
+def test_detect_device_and_precision_selection(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from tt_data import device
+
+    weights = tmp_path / "utt-wasb.pt2"
+    weights.touch()
+    triple = [np.zeros((8, 8, 3), dtype=np.uint8) for _ in range(3)]
+
+    # CPU -> Unavailable (falls back to classic ball tracker)
+    monkeypatch.setattr(device, "torch_device", lambda: "cpu")
+    with pytest.raises(neural.Unavailable):
+        neural.detect([triple], weights)
+
+    # Track calls for MPS (FP32 contiguous) vs CUDA (FP16 channels_last)
+    records = []
+
+    class FakeTensor:
+        def __init__(self, dev="cpu", is_half=False, mem=None):
+            self.dev = dev
+            self.is_half = is_half
+            self.mem = mem
+
+        def to(self, arg=None, *, memory_format=None):
+            return FakeTensor(
+                dev=arg if isinstance(arg, str) else self.dev,
+                is_half=self.is_half,
+                mem=memory_format or self.mem,
+            )
+
+        def permute(self, *_a):
+            return self
+
+        def float(self):
+            return FakeTensor(self.dev, False, self.mem)
+
+        def half(self):
+            return FakeTensor(self.dev, True, self.mem)
+
+        def new_tensor(self, _val):
+            return self
+
+        def view(self, *_a):
+            return self
+
+        def __truediv__(self, _other):
+            return self
+
+        def __sub__(self, _other):
+            return self
+
+    class FakeHeat:
+        def __getitem__(self, _idx):
+            return SimpleNamespace(
+                float=lambda: SimpleNamespace(
+                    cpu=lambda: SimpleNamespace(
+                        numpy=lambda: np.zeros((1, 4, 4), dtype=np.float32)
+                    )
+                )
+            )
+
+    def fake_load(_w, dev):
+        def call(x):
+            records.append((dev, x.dev, x.is_half, x.mem))
+            return FakeHeat()
+
+        return call
+
+    from contextlib import nullcontext
+
+    fake_torch = SimpleNamespace(
+        channels_last="channels_last",
+        inference_mode=nullcontext,
+        from_numpy=lambda _arr: FakeTensor(),
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(neural, "_load", fake_load)
+
+    monkeypatch.setattr(device, "torch_device", lambda: "mps")
+    assert len(neural.detect([triple], weights)) == 1
+    assert records[-1] == ("mps", "mps", False, None)
+
+    monkeypatch.setattr(device, "torch_device", lambda: "cuda")
+    assert len(neural.detect([triple], weights)) == 1
+    assert records[-1] == ("cuda", "cuda", True, "channels_last")

@@ -129,3 +129,28 @@ def test_negative_only_penalises_candidates_near_where_it_was_seen() -> None:
     assert far_away > 0.95
     # Without position information every negative counts fully.
     assert model.score(player) == at_negative
+
+
+def test_person_detector_forwards_torch_device(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from tt_data import device
+
+    calls: list[dict] = []
+
+    class FakeBoxes:
+        xyxy = np.array([[10.0, 20.0, 40.0, 80.0]])
+        conf = np.array([0.85])
+
+    class FakeModel:
+        def predict(self, _frame, **kw):
+            calls.append(kw)
+            return [SimpleNamespace(boxes=FakeBoxes())]
+
+    det = pf.PersonDetector(tmp_path / "yolo11n.pt")
+    monkeypatch.setattr(det, "_load", lambda: FakeModel())
+    monkeypatch.setattr(device, "torch_device", lambda: "mps")
+
+    res = det.detect_scored(np.zeros((64, 64, 3), dtype=np.uint8))
+    assert res == [((10, 20, 40, 80), 0.85)]
+    assert calls == [{"classes": [0], "conf": 0.25, "verbose": False, "device": "mps"}]

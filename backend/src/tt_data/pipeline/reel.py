@@ -12,6 +12,7 @@ from pathlib import Path
 
 import av
 
+from tt_data.pipeline.codec import h264_encoder_args
 from tt_data.pipeline.ingest import ffmpeg_exe
 
 MAX_REEL_SEC = 600.0
@@ -134,14 +135,7 @@ def build_reel(
             else:
                 cmd += ["-an"]
             cmd += [
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "23",
-                "-pix_fmt",
-                "yuv420p",
+                *h264_encoder_args(crf=23, ffmpeg=exe),
                 "-video_track_timescale",
                 "90000",
                 "-movflags",
