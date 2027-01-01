@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { fmtTime } from "../util/time";
 import { api, type Bounce, type Pose, strokeNames, type Rally, type ScoreEvent, type Stroke } from "../api/client";
 import { useJob } from "../hooks/useJob";
+import { t as translate } from "../i18n";
 import { Icon } from "./Icon";
 import { JobBar } from "./JobBar";
 import type { MatchSegment } from "../api/types";
@@ -278,9 +279,9 @@ export function LivePlayer({match,video,onTime}: {
       {enabled && <p className="muted small" role="status">{failed ?
         <button onClick={()=>setRetry(r=>r+1)}>Reintentar</button> :
         !data ? "Cargando…" :
-        data.warnings.length ? "No disponible · "+data.warnings.join(", ") :
+        data.warnings.length ? `${translate("No disponible ·")} ${data.warnings.map(translate).join(", ")}` :
         visible[0] && !board ? "Para ver el tanteo, marca el marcador en Ajustes." :
-        [visible[1] && "Amarillo · trayectoria estimada",visible[2] && "Naranja · posible bote",(visible[1] || visible[2]) && "Rosa discontinuo · reconstrucción de un tramo oculto"].filter(Boolean).join(" / ")}</p>}
+        [visible[1] && "Amarillo · trayectoria estimada",visible[2] && "Naranja · posible bote",(visible[1] || visible[2]) && "Rosa discontinuo · reconstrucción de un tramo oculto"].filter((s): s is string => Boolean(s)).map(translate).join(" / ")}</p>}
     </details>}
   </section>;
 }

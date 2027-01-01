@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type MatchReport } from "../api/client";
 import type { MatchSegment, SourceVideo } from "../api/types";
+import { t } from "../i18n";
 import { fmtTime } from "../util/time";
 import { splitTitle } from "../util/title";
 import { ImportForm } from "./ImportForm";
@@ -29,7 +30,7 @@ function MatchCard({ match, onOpen }: { match: MatchSegment; onOpen: () => void 
     <span className="thumb">{ready && <img loading="lazy" alt=""
       src={api.matchFrameUrl(match.id, match.calibration?.frame_time_sec ?? match.duration_sec / 2, 640)}/>}</span>
     <span className="name">{name}</span>
-    <span className="muted small">{[date, fmtTime(match.duration_sec), state].filter(Boolean).join(" · ")}</span>
+    <span className="muted small">{[date, fmtTime(match.duration_sec), state && t(state)].filter(Boolean).join(" · ")}</span>
     {sets.length > 0 && <span className="result"><strong>{mine}–{sets.length - mine}</strong>{" "}
       <span className="muted small">{sets.map(([a, b]) => `${a}–${b}`).join("  ")}</span></span>}
   </button></li>;

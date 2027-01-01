@@ -242,7 +242,7 @@ export function SegmentList(props: Props) {
                   ))}
                   {match ? (
                     <button className="link" onClick={() => props.onOpenMatch(match.id)}>
-                      Partido: {match.status === "ready" ? "abrir" : match.status}
+                      {match.status === "ready" ? "Partido: abrir" : `Partido: ${match.status}`}
                     </button>
                   ) : (
                     <>

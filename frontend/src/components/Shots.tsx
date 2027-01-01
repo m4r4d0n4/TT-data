@@ -89,7 +89,9 @@ export function BallMap({report, shots, play}: { report: MatchReport; shots: Sho
     <p className="legend small"><span><i className="dot"/>Dentro</span><span><i className="dot hollow"/>Dentro, sitio calculado</span>
       <span><i className="x">×</i>Fallada</span></p>
     <p className="muted small">Tú siempre estás abajo. Toca una zona para ver esas jugadas.{unplaced > 0 &&
-      <>{" "}{`Hay ${unplaced} falladas sin dibujar: no se ve bien por dónde se fueron.`}</>}</p>
+      <>{" "}{unplaced === 1
+        ? "Hay 1 fallada sin dibujar: no se ve bien por dónde se fue."
+        : `Hay ${unplaced} falladas sin dibujar: no se ve bien por dónde se fueron.`}</>}</p>
   </>;
 }
 

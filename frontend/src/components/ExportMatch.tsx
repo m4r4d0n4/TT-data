@@ -279,7 +279,7 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
                         disabled={!r}
                         onClick={() => r && play(`Mejor jugada #${idx + 1}`, [r])}
                       >
-                        {`#${idx + 1} · ${it.strokes} golpes · ${fmtTime(it.serve)}`}
+                        {`#${idx + 1} · ${it.strokes} ${it.strokes === 1 ? "golpe" : "golpes"} · ${fmtTime(it.serve)}`}
                       </button>
                     );
                   })}
