@@ -87,6 +87,7 @@ def create_app(
     export_jobs: dict[tuple[str, str], str] = {}
     export_lock = threading.Lock()
     coach_lock = threading.Lock()
+    demo_lock = threading.Lock()
     reel_sem = threading.Semaphore(2)
     body_model = settings.data_dir / "tools" / "bodies"  # see scripts/install_bodies.py
     table_model = settings.data_dir / "weights" / "utt-table.pt2"  # see scripts/install_table.py
@@ -420,6 +421,21 @@ def create_app(
         if not job:
             raise HTTPException(404, "Trabajo no encontrado")
         return job
+
+    @app.post("/api/demo", response_model=MatchSegment)
+    def create_demo_match() -> MatchSegment:
+        """Create or return the instant offline demo match (stats, spin, 3D & PDF)."""
+        from tt_data.pipeline import demo as demo_mod
+
+        with demo_lock:
+            try:
+                match = demo_mod.ensure_demo_match(store)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to prepare demo match", exc_info=True)
+                raise HTTPException(500, "No se pudo preparar el partido de demo") from exc
+        with report_lock:
+            report_cache.pop(match.id, None)
+        return match
 
     # --- sources -----------------------------------------------------------------------
 
