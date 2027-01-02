@@ -29,3 +29,12 @@ cd frontend && npm run typecheck && npm run build
 - **Límite de workers en paralelo:** `2`
 - **Límite diario de hilos de Astra:** `5`
 - **Cambio "grande" a partir de:** `150` líneas de diff
+
+## Idioma de commits, código y GitHub (sobrescribe el `AGENTS.md` global)
+
+Este proyecto es open-source con colaboradores internacionales, por lo que en **TT-data**:
+
+- **Commits y merges:** formato Conventional Commits **en inglés**, en imperativo y `< 72` caracteres (ej. `feat(export): auto-download MP4 on completion`), incluyendo `Agent: neon | astra` (y `Validated-by: opus` en merges validados).
+- **Código, comentarios, docstrings, Issues, PRs y Releases en GitHub:** **en inglés**.
+- **Interfaz web:** bilingüe ES/EN (cadenas fuente en español con traducción completa en `frontend/src/i18n/en.ts`).
+- **Conversación con el usuario:** en español.
