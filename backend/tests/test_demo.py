@@ -28,6 +28,10 @@ def test_demo_match_end_to_end_and_idempotent(tmp_path) -> None:
         assert match["status"] == "ready"
         assert match["scenes_gaps"] is False
         assert match["calibration"] is not None
+        # Verify virtual camera projection is right-side up (near table corners below far corners).
+        corners = match["calibration"]["table_corners"]
+        assert corners[2]["y"] > corners[1]["y"] and corners[3]["y"] > corners[0]["y"]
+        assert corners[1]["x"] > corners[0]["x"] and corners[2]["x"] > corners[3]["x"]
 
         video = settings.matches_dir / demo.DEMO_MATCH_ID / "match.mp4"
         assert video.is_file()
