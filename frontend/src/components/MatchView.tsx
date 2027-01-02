@@ -23,12 +23,13 @@ type Tab = (typeof tabs)[number];
 interface Props {
   match: MatchSegment;
   jobId: string | null;
+  hasSource?: boolean;
   onChanged: () => void;
   onDeleted: () => void;
   onOpenSource: (id: string) => void;
 }
 
-export function MatchView({ match, jobId, onChanged, onDeleted, onOpenSource }: Props) {
+export function MatchView({ match, jobId, hasSource = true, onChanged, onDeleted, onOpenSource }: Props) {
   const [tab, setTab] = useState<Tab>(match.calibration ? "Resumen" : "Ajustes");
   const videoRef = useRef<HTMLMediaElement>(null);
   const [nameError, setNameError] = useState(false);
@@ -144,7 +145,7 @@ export function MatchView({ match, jobId, onChanged, onDeleted, onOpenSource }: 
                 seek={at => { videoRef.current?.pause(); seek(at); }} />
             </details>}
             <div className="row">
-              <button onClick={() => onOpenSource(match.source_id)}>Ver el vídeo original</button>
+              {hasSource && <button onClick={() => onOpenSource(match.source_id)}>Ver el vídeo original</button>}
               <button className="danger" onClick={remove}>Borrar partido</button>
             </div>
           </div>

@@ -82,6 +82,10 @@ export default function App() {
       {!selection && <Library sources={sources} matches={matches} loaded={loaded}
         onOpen={(kind, id) => select({ kind, id })}
         onOpenPlan={() => select({ kind: "plan" })}
+        onDemoLoaded={(id) => {
+          void refresh();
+          select({ kind: "match", id });
+        }}
         onCreated={(id, jobId) => {
           setJobs((j) => ({ ...j, [id]: jobId }));
           void refresh();
@@ -112,6 +116,7 @@ export default function App() {
             key={match.id}
             match={match}
             jobId={null}
+            hasSource={sources.some((s) => s.id === match.source_id)}
             onChanged={refresh}
             onOpenSource={(id) => select({ kind: "source", id })}
             onDeleted={() => {
