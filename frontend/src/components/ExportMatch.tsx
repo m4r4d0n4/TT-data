@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   api,
@@ -46,6 +46,18 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
   const [reelJob, setReelJob] = useState<JobStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // Track jobs started by the user in this session so we auto-download once when finished.
+  const autoDownloadIds = useRef<Set<string>>(new Set());
+
+  function triggerDownload(href: string, filename: string) {
+    const sep = href.includes("?") ? "&" : "?";
+    const a = document.createElement("a");
+    a.href = `${href}${sep}v=${Date.now()}`;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
 
   useEffect(() => {
     setShowScore(hasWinners);
@@ -95,24 +107,38 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
   const job = mode === "highlights" ? reelJob : mode === "full" ? fullJob : null;
   const active = job && (job.status === "queued" || job.status === "running");
 
+  const activeReelJobId =
+    reelJob && (reelJob.status === "queued" || reelJob.status === "running")
+      ? reelJob.job_id
+      : null;
+  const activeFullJobId =
+    fullJob && (fullJob.status === "queued" || fullJob.status === "running")
+      ? fullJob.job_id
+      : null;
+
   useEffect(() => {
-    if (!active || !job) return;
+    if (!activeReelJobId) return;
     let current = true;
-    const isReel = mode === "highlights";
     const timer = window.setInterval(async () => {
       try {
-        const next = await api.job(job.job_id);
+        const next = await api.job(activeReelJobId);
         if (!current) return;
-        if (isReel) setReelJob(next);
-        else setFullJob(next);
         if (next.status === "completed" || next.status === "failed") {
-          const fresh = isReel
-            ? await api.exportHighlightsStatus(id)
-            : await api.exportMatchStatus(id);
+          window.clearInterval(timer);
+          const fresh = await api.exportHighlightsStatus(id).catch(() => null);
           if (!current) return;
-          if (isReel) setReelStatus(fresh);
-          else setFullStatus(fresh);
+          if (fresh) setReelStatus(fresh);
+          setReelJob(next);
+          if (
+            next.status === "completed" &&
+            fresh?.ready &&
+            autoDownloadIds.current.delete(next.job_id)
+          ) {
+            triggerDownload(api.exportHighlightsUrl(id), fresh.filename ?? "reel.mp4");
+          }
+          return;
         }
+        setReelJob(next);
       } catch {
         // transient poll error
       }
@@ -121,7 +147,40 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
       current = false;
       window.clearInterval(timer);
     };
-  }, [active, job, id, mode]);
+  }, [activeReelJobId, id]);
+
+  useEffect(() => {
+    if (!activeFullJobId) return;
+    let current = true;
+    const timer = window.setInterval(async () => {
+      try {
+        const next = await api.job(activeFullJobId);
+        if (!current) return;
+        if (next.status === "completed" || next.status === "failed") {
+          window.clearInterval(timer);
+          const fresh = await api.exportMatchStatus(id).catch(() => null);
+          if (!current) return;
+          if (fresh) setFullStatus(fresh);
+          setFullJob(next);
+          if (
+            next.status === "completed" &&
+            fresh?.ready &&
+            autoDownloadIds.current.delete(next.job_id)
+          ) {
+            triggerDownload(api.exportMatchUrl(id), fresh.filename ?? "partido.mp4");
+          }
+          return;
+        }
+        setFullJob(next);
+      } catch {
+        // transient poll error
+      }
+    }, 1000);
+    return () => {
+      current = false;
+      window.clearInterval(timer);
+    };
+  }, [activeFullJobId, id]);
 
   if (!played.length) return null;
 
@@ -190,6 +249,8 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
           only_won: hasMyWins && onlyWon,
           vertical,
         });
+        autoDownloadIds.current.add(created.job_id);
+        setReelStatus(prev => (prev ? { ...prev, ready: false } : prev));
         setReelJob(created);
       } else {
         const created = await api.startExportMatch(id, {
@@ -201,6 +262,8 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
           style_3d: style,
           camera_3d: camera,
         });
+        autoDownloadIds.current.add(created.job_id);
+        setFullStatus(prev => (prev ? { ...prev, ready: false } : prev));
         setFullJob(created);
       }
     } catch (e) {
@@ -213,8 +276,11 @@ export function ExportMatch({ id, report, play }: { id: string; report: MatchRep
   const sizeMb = status?.size_bytes
     ? Math.max(1, Math.round(status.size_bytes / (1024 * 1024)))
     : null;
-  const downloadHref =
+  const baseDownloadHref =
     mode === "highlights" ? api.exportHighlightsUrl(id) : api.exportMatchUrl(id);
+  const downloadHref = status?.size_bytes
+    ? `${baseDownloadHref}?v=${status.size_bytes}`
+    : baseDownloadHref;
   const fallbackName = mode === "highlights" ? "reel.mp4" : "partido.mp4";
 
   return (
