@@ -70,7 +70,8 @@ def _build_camera(width: int = _WIDTH, height: int = _HEIGHT) -> space.Camera:
     # World is left-handed (x left->right from near end, y far->near, z up).
     right = np.cross(np.array([0.0, 0.0, 1.0]), forward)
     right /= np.linalg.norm(right)
-    down = np.cross(forward, right)
+    # Image +y points downward (-z, +y_near), matching scene3d._project_points exactly.
+    down = np.cross(right, forward)
     down /= np.linalg.norm(down)
     rotation = np.vstack([right, down, forward])
     translation = -rotation @ pos
