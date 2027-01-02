@@ -4,6 +4,20 @@ All notable changes to **TT-data** are documented here. This project follows [Se
 - `0.X.0` — new user-facing features or major pipeline upgrades.
 - `0.X.Y` — bug fixes, performance tweaks, and small polish.
 
+## [0.4.2] — 2027-01-02
+
+### Added
+- **Offline instant Demo Match (`POST /api/demo`):** one-click «Load demo match» / «Try demo» button in the library that generates a complete, realistic 3-set club match (`2–1`: `11–8`, `8–11`, `11–7`, 56 rallies) in ~4 seconds on CPU with zero internet, GPU, or ML weights required — including playable H.264 + AAC video, tactical priorities, incoming-spin response, 2-page PDF report, and all 56 rallies ready in ball-only 3D.
+- **Apple Silicon (macOS) Phase 3 acceleration for 3D workers (PR #5 by `@egze`):** standalone `cuda → mps → cpu` helper (`workers/_device.py`) enabling MPS FP32 inference in `workers/bodies.py` (**3.2×** faster on M4 with LBS skinning & CPU Adam fitting) and `workers/racket_net.py` / `workers/rackets.py` (**12.8×** faster on M4 while keeping `float64` wrist IK on CPU), with 16 GB Mac memory batch caps (`batch=4` / `batch=8`) and Linux/CUDA untouched.
+- **Frontend unit test runner (`npm test`, PR #4 by `@albertogomcas`):** lightweight zero-dependency `node --test` suite starting with `frontend/tests/useClip.test.mjs`.
+
+### Fixed
+- **Automatic MP4 download on export completion:** fixed a React polling cleanup race in `ExportMatch.tsx` so Reel and Full Match exports immediately show the download button and trigger automatic MP4 download as soon as rendering finishes (no page reload needed), and extended 3D clip blob URL lifetime in `client.ts`.
+- **Pause on each rally during manual winner review (PR #4 by `@albertogomcas`):** «Completar» now pauses cleanly at the end of each rally without spilling into the next serve, replays the same rally on Play/seek, and disables navigation while saving.
+
+### Docs
+- Rewrote `AGENTS.md` in English for international open-source contributors, standardizing English Conventional Commits, code/docstrings, and GitHub communication.
+
 ## [0.4.1] — 2027-01-01
 
 ### Added
