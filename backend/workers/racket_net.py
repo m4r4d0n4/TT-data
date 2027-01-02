@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
+from _device import torch_device
 from torch import nn
 
 POINTS = ("top", "bottom", "handle", "left", "right")
@@ -280,7 +281,8 @@ def _overlap(box, boxes):
 class Rackets:
     """Finds rackets in square BGR images."""
 
-    def __init__(self, home, device="cuda"):
+    def __init__(self, home, device=None):
+        device = torch_device() if device is None else device
         self.detector = load(Detector, home / "detector.pt", device)
         self.pose = load(Pose, home / "points.pt", device)
         self.device = device

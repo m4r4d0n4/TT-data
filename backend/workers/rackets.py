@@ -15,6 +15,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
+from _device import batch_size, empty_cache
 from contact import arm_of, join
 from contact import turns_to_matrices as turns_to_matrices
 
@@ -182,6 +183,7 @@ def look(net, video, frames, players, lens):
         crops.clear()
 
     crops = []
+    limit = batch_size(BATCH, mps=8)
     video.set(cv2.CAP_PROP_POS_FRAMES, frames[0])
     now = frames[0]
     for i, wanted in enumerate(frames):
@@ -201,7 +203,7 @@ def look(net, video, frames, players, lens):
             x, y = corner
             waiting.append((side, i, corner, spot[i], size[i]))
             crops.append((image[y : y + reach, x : x + reach],))
-        if len(crops) >= BATCH:
+        if len(crops) >= limit:
             flush()
     if crops:
         flush()
@@ -267,6 +269,7 @@ def main(home, folder, wanted):
     net = Rackets(Path(home))
     for i, number in enumerate(wanted):
         rebuild(net, folder, plan, bodies, rallies[number])
+        empty_cache()
         (folder / f"{number}.racket").touch()
         print(f"{(i + 1) / len(wanted):.3f}", flush=True)
 
