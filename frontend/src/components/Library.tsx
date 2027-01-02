@@ -13,6 +13,7 @@ interface Props {
   loaded: boolean;
   onOpen: (kind: "source" | "match", id: string) => void;
   onOpenPlan: () => void;
+  onDemoLoaded: (matchId: string) => void;
   onCreated: (sourceId: string, jobId: string) => void;
 }
 
@@ -27,10 +28,11 @@ function MatchCard({ match, onOpen }: { match: MatchSegment; onOpen: () => void 
   const sets = report?.confirmed ? report.games : [];
   const mine = sets.filter(([a, b]) => a > b).length;
   const state = match.status === "failed" ? "No se pudo preparar" : !ready ? "Preparando…" : !prepared ? "Falta confirmar la mesa" : "";
+  const isDemo = match.id === "demo-match";
   return <li><button className="match-card" onClick={onOpen}>
     <span className="thumb">{ready && <img loading="lazy" alt=""
       src={api.matchFrameUrl(match.id, match.calibration?.frame_time_sec ?? match.duration_sec / 2, 640)}/>}</span>
-    <span className="name">{name}</span>
+    <span className="name">{name}{isDemo && <span className="demo-pill">Demo</span>}</span>
     <span className="muted small">{[date, fmtTime(match.duration_sec), state && t(state)].filter(Boolean).join(" · ")}</span>
     {sets.length > 0 && <span className="result"><strong>{mine}–{sets.length - mine}</strong>{" "}
       <span className="muted small">{sets.map(([a, b]) => `${a}–${b}`).join("  ")}</span></span>}
@@ -38,10 +40,13 @@ function MatchCard({ match, onOpen }: { match: MatchSegment; onOpen: () => void 
 }
 
 /** First page: the matches, and how to add another one. */
-export function Library({ sources, matches, loaded, onOpen, onOpenPlan, onCreated }: Props) {
+export function Library({ sources, matches, loaded, onOpen, onOpenPlan, onDemoLoaded, onCreated }: Props) {
   const [adding, setAdding] = useState(false);
+  const [demoBusy, setDemoBusy] = useState(false);
+  const [demoError, setDemoError] = useState("");
   const [plan, setPlan] = useState<CoachPlan | null>(null);
   const readyCount = matches.filter(m => m.status === "ready" && m.calibration).length;
+  const hasDemo = matches.some(m => m.id === "demo-match");
 
   useEffect(() => {
     if (!readyCount) return;
@@ -52,6 +57,20 @@ export function Library({ sources, matches, loaded, onOpen, onOpenPlan, onCreate
     );
     return () => { current = false; };
   }, [readyCount]);
+
+  async function loadDemo() {
+    if (demoBusy) return;
+    setDemoBusy(true);
+    setDemoError("");
+    try {
+      const demo = await api.createDemo();
+      onDemoLoaded(demo.id);
+    } catch {
+      setDemoError("No se pudo preparar el partido de demo");
+    } finally {
+      setDemoBusy(false);
+    }
+  }
 
   const empty = loaded && !sources.length && !matches.length;
   const used = new Set(matches.map(m => m.source_id));
@@ -64,10 +83,27 @@ export function Library({ sources, matches, loaded, onOpen, onOpenPlan, onCreate
   return <section className="library">
     <header className="view-header">
       <h1>{empty ? "Analiza tu primer partido" : "Mis partidos"}</h1>
-      {loaded && !empty && <button className={adding ? "" : "primary"} aria-expanded={adding}
-        onClick={() => setAdding(!adding)}>{adding ? "Cancelar" : "Añadir partido"}</button>}
+      {loaded && !empty && <div className="header-actions">
+        {!hasDemo && <button type="button" disabled={demoBusy} onClick={() => void loadDemo()}>
+          {demoBusy ? "Cargando demo…" : "Probar demo"}
+        </button>}
+        <button className={adding ? "" : "primary"} aria-expanded={adding}
+          onClick={() => setAdding(!adding)}>{adding ? "Cancelar" : "Añadir partido"}</button>
+      </div>}
     </header>
+    {demoError && <p className="error" role="alert">{demoError}</p>}
     {(adding || empty) && <ImportForm onCreated={onCreated}/>}
+    {empty && (
+      <section className="demo-card">
+        <div>
+          <strong>¿Quieres probarlo primero?</strong>
+          <p className="muted small">Carga un partido de ejemplo completo con estadísticas, 3D y PDF en segundos.</p>
+        </div>
+        <button type="button" disabled={demoBusy} onClick={() => void loadDemo()}>
+          {demoBusy ? "Cargando demo…" : "Cargar partido de demo"}
+        </button>
+      </section>
+    )}
     {readyCount > 0 && (
       <button type="button" className="coach-banner" onClick={onOpenPlan}>
         <span className="coach-banner-left">

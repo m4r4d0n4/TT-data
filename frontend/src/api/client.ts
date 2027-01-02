@@ -443,6 +443,7 @@ export const api = {
     request<MatchReport>("PUT", `/api/matches/${id}/report/side`, { left }),
   scoreboard: (id: string) => request<ScoreEvent[]>("POST", `/api/matches/${id}/scoreboard`),
   health: () => request<Health>("GET", "/api/health"),
+  createDemo: () => request<MatchSegment>("POST", "/api/demo"),
   youtubeCookies: () => request<YouTubeCookiesStatus>("GET", "/api/settings/youtube-cookies"),
   saveYoutubeCookies: (content: string) =>
     request<YouTubeCookiesStatus>("PUT", "/api/settings/youtube-cookies", { content }),
