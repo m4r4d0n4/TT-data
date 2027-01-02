@@ -102,9 +102,11 @@ export function Report({id, video, detail}: { id: string; video: RefObject<HTMLM
   const rally = report?.rallies.find(r => r.serve === serve);
   const from = rally?.start, end = rally?.end;
   const ask = !!clips?.ask, final = !clips || index >= clips.times.length-1;
-  // Repeat the rally while the user decides; otherwise go on to the next one.
+  // While the user decides, stop before the next rally starts; otherwise go on to it.
+  const next = report?.rallies.find(r => serve !== undefined && r.serve > serve)?.start ?? Infinity;
   useClip(video, from === undefined || end === undefined ? undefined : {
-    from, to: end + (ask ? 1.5 : .5),
+    from, to: ask ? Math.min(end + 1.5, Math.max(end, next)) : end + .5,
+    stay: ask,
     onEnd: ask ? undefined : () => { if (!final) setIndex(n => n+1); },
   });
 
@@ -159,8 +161,8 @@ export function Report({id, video, detail}: { id: string; video: RefObject<HTMLM
           <button key={w} disabled={saving} aria-pressed={rally.winner === w} onClick={() => answer(w)}>{name}</button>)}
       </div>
       <div className="choices two">
-        <button disabled={!index} onClick={() => setIndex(index-1)}>‹ Anterior</button>
-        <button disabled={final && !ask} onClick={() => setIndex(index+1)}>{ask ? "No lo sé ›" : "Siguiente ›"}</button>
+        <button disabled={saving || !index} onClick={() => setIndex(index-1)}>‹ Anterior</button>
+        <button disabled={saving || (final && !ask)} onClick={() => setIndex(index+1)}>{ask ? "No lo sé ›" : "Siguiente ›"}</button>
       </div>
     </> : <p>Ya está, no quedan más jugadas en esta lista.</p>}
     <div className="reel-actions">
