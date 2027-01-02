@@ -80,3 +80,68 @@ def test_of_several_rackets_the_one_of_the_player_is_taken():
     best = rackets.pick(found, np.zeros(2), np.array([0, 20.0]), 3.0)
     assert best[1] == 0.6
     assert rackets.pick(found[:1], np.zeros(2), np.array([0, 20.0]), 3.0) is None
+
+
+def test_rackets_auto_selects_device_and_respects_explicit_override(monkeypatch, tmp_path):
+    import racket_net
+
+    loaded = []
+
+    def fake_load(kind, file, dev):
+        loaded.append((kind.__name__, file.name, dev))
+        return object()
+
+    monkeypatch.setattr(racket_net, "load", fake_load)
+
+    for expected in ("cuda", "mps", "cpu"):
+        loaded.clear()
+        monkeypatch.setattr(racket_net, "torch_device", lambda dev=expected: dev)
+        net = racket_net.Rackets(tmp_path)
+        assert net.device == expected
+        assert loaded == [("Detector", "detector.pt", expected), ("Pose", "points.pt", expected)]
+
+    loaded.clear()
+    monkeypatch.setattr(racket_net, "torch_device", lambda: "mps")
+    net = racket_net.Rackets(tmp_path, device="cpu")
+    assert net.device == "cpu"
+    assert loaded == [("Detector", "detector.pt", "cpu"), ("Pose", "points.pt", "cpu")]
+
+
+def test_rackets_look_caps_batch_on_mps(monkeypatch):
+    class FakeVideo:
+        def __init__(self, total):
+            self.total = total
+            self.pos = 0
+
+        def set(self, _prop, value):
+            self.pos = int(value)
+
+        def grab(self):
+            self.pos += 1
+            return self.pos <= self.total
+
+        def read(self):
+            self.pos += 1
+            if self.pos > self.total:
+                return False, None
+            return True, np.zeros((480, 640, 3), dtype=np.uint8)
+
+    batches = []
+
+    def fake_net(crops):
+        batches.append(len(crops))
+        return [[] for _ in crops]
+
+    frames = list(range(20))
+    spot = np.full((20, 2), [320.0, 240.0])
+    size = np.full(20, 1.0)
+    players = {"near": (spot, size)}
+
+    monkeypatch.setattr(rackets, "batch_size", lambda default, *, mps: min(default, mps))
+    rackets.look(fake_net, FakeVideo(20), frames, players, LENS)
+    assert max(batches) <= 8
+
+    batches.clear()
+    monkeypatch.setattr(rackets, "batch_size", lambda default, *, mps: default)
+    rackets.look(fake_net, FakeVideo(20), frames, players, LENS)
+    assert batches[0] == rackets.BATCH

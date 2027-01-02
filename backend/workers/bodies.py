@@ -21,6 +21,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
+from _device import batch_size, empty_cache, torch_device
 from contact import join
 from torch.nn import functional as F
 
@@ -65,12 +66,20 @@ JOINTS = {
     15: ("foot.L", 1),
     16: ("foot.R", 1),
 }
+
+
+def fit_device_for(infer_dev):
+    """Keep tiny-tensor Adam fitting on CPU when using MPS; keep CUDA/CPU unified."""
+    return "cpu" if infer_dev == "mps" else infer_dev
+
+
 START = time.monotonic()
-device = "cuda" if torch.cuda.is_available() else "cpu"
+infer_device = torch_device()
+device = fit_device_for(infer_device)
 
 
-def tensor(x):
-    return torch.tensor(np.asarray(x), dtype=torch.float32, device=device)
+def tensor(x, dev=None):
+    return torch.tensor(np.asarray(x), dtype=torch.float32, device=device if dev is None else dev)
 
 
 def rotations(x):
@@ -121,16 +130,19 @@ class Lens:
 
     def crop(self, frame, centre, reach):
         """Square cut of a frame, without the curvature, and the camera that sees it."""
-        steps = (torch.arange(CROP, device=device) + 0.5) / CROP * 2 - 1
+        dev = frame.device
+        centre_t = tensor(centre, dev)
+        lens_centre = self.centre.to(dev)
+        steps = (torch.arange(CROP, device=dev) + 0.5) / CROP * 2 - 1
         grid = torch.stack(torch.meshgrid(steps, steps, indexing="xy"), -1) * reach
-        flat = (grid + tensor(centre) - self.centre) / self.focal
+        flat = (grid + centre_t - lens_centre) / self.focal
         flat = flat * (1 + self.bend * (flat**2).sum(-1, keepdim=True).clamp(max=1))
-        spot = flat * self.focal + self.centre + 0.5
-        grid = spot / tensor([self.width, self.height]) * 2 - 1
+        spot = flat * self.focal + lens_centre + 0.5
+        grid = spot / tensor([self.width, self.height], dev) * 2 - 1
         cut = F.grid_sample(frame[None], grid[None], mode="bicubic", align_corners=False)
         zoom = CROP / 2 / reach
-        shift = (self.centre - tensor(centre)) * zoom + CROP / 2
-        matrix = torch.eye(3, device=device)
+        shift = (lens_centre - centre_t) * zoom + CROP / 2
+        matrix = torch.eye(3, device=dev)
         matrix[0, 0] = matrix[1, 1] = self.focal * zoom
         matrix[:2, 2] = shift
         return cut[0].clamp(0, 1), matrix
@@ -147,11 +159,17 @@ class Model:
         )
         sys.path.insert(0, str(home / "multi-hmr2" / "src"))
         logging.disable(logging.WARNING)
-        from multihmr2 import init_hmr_session
+        from multihmr2 import InferenceSession
 
-        self.net = init_hmr_session(str(home / "multihmr2.pt")).model
-        torch.hub.load = load
+        try:
+            self.net = InferenceSession(str(home / "multihmr2.pt"), device=infer_device).model
+        finally:
+            torch.hub.load = load
+        empty_cache()
         self.body = self.net.full_body_decoder.body_model
+        if infer_device == "mps":
+            # Anny's default warp_lbs skinning is CPU/CUDA-only and rejects MPS tensors.
+            self.net.full_body_decoder.lowres_body_model.set_skinning_method("lbs")
         self.names = list(self.body.bone_labels)
         self.parents = [int(p) for p in self.body.bone_parents]
         encode = self.net.encoder.forward
@@ -163,27 +181,28 @@ class Model:
             return seen
 
         self.net.encoder.forward = forward
-        self.mean = tensor([0.485, 0.456, 0.406])[:, None, None]
-        self.spread = tensor([0.229, 0.224, 0.225])[:, None, None]
+        self.mean = tensor([0.485, 0.456, 0.406], infer_device)[:, None, None]
+        self.spread = tensor([0.229, 0.224, 0.225], infer_device)[:, None, None]
 
     def look(self, crops, cameras):
         self.camera = torch.stack(cameras)
         images = (torch.stack(crops) - self.mean) / self.spread
-        fast = torch.amp.autocast("cuda") if device == "cuda" else nullcontext()
+        fast = torch.amp.autocast("cuda") if infer_device == "cuda" else nullcontext()
         with torch.inference_mode(), fast:
             found = self.net(images, conf_thresh=0.3, lowres=True)
         return [f.persons for f in found]
 
     def rest(self, shape):
         """Body with that shape in its resting pose."""
-        still = torch.eye(4, device=device).repeat(1, len(self.names), 1, 1)
+        shape = shape.to(infer_device)
+        still = torch.eye(4, device=infer_device).repeat(1, len(self.names), 1, 1)
         labels = self.body.phenotype_labels
         with torch.no_grad():
             made = self.body(
                 pose_parameters=still,
                 phenotype_kwargs={k: shape[None, i] for i, k in enumerate(labels)},
                 local_changes_kwargs={
-                    k: torch.zeros(1, device=device) for k in self.body.local_change_labels
+                    k: torch.zeros(1, device=infer_device) for k in self.body.local_change_labels
                 },
             )
         faces = self.body.faces.cpu().numpy()
@@ -224,7 +243,7 @@ def closest(persons, joints, lens, names, reach):
     if not known:
         return None
     bones = [names.index(JOINTS[i][0]) for i in known]
-    seen = lens.pixels(persons.j3d.float()[:, bones])
+    seen = lens.pixels(persons.j3d.float()[:, bones].to(device))
     gaps = torch.linalg.norm(seen - tensor([joints[i] for i in known]), dim=-1).median(1).values
     best = int(gaps.argmin())
     return best if float(gaps[best]) < 0.2 * reach else None
@@ -254,6 +273,7 @@ def watch(model, lens, plan, wanted):
         waiting.clear()
 
     video = cv2.VideoCapture(plan["video"])
+    limit = batch_size(BATCH, mps=4)
     place, picture = -1, None
     for number, side, people in wanted:
         if number != place:
@@ -266,16 +286,19 @@ def watch(model, lens, plan, wanted):
             ok, frame = video.retrieve() if ok else (False, None)
             if not ok:
                 continue
-            picture = torch.from_numpy(frame).to(device).flip(-1).permute(2, 0, 1).float() / 255
+            picture = (
+                torch.from_numpy(frame).to(infer_device).flip(-1).permute(2, 0, 1).float() / 255
+            )
         time = number / plan["fps"]
         centre, reach = around(people, time, side, lens)
         cut, matrix = lens.crop(picture, centre, reach)
         joints = min(people, key=lambda p: abs(p["time"] - time))["joints"]
         waiting.append(((number, side), cut, matrix, joints, reach))
-        if len(waiting) == BATCH:
+        if len(waiting) == limit:
             empty()
     empty()
     video.release()
+    empty_cache()
     return result
 
 
