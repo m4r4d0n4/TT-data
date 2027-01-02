@@ -1,16 +1,16 @@
 # AGENTS.md — TT-data
 
-Reglas específicas del repositorio **TT-data** (sobrescriben la sección **Proyecto** del `AGENTS.md` global).
+Repository-specific guidelines for contributors and coding agents working on **TT-data**.
 
-## Stack y entorno
+## Stack & Environment
 
-- **Backend (`backend/`):** Python 3.12 gestionado con `uv` (`uv sync --extra dev`), FastAPI, OpenCV, PyAV, Ultralytics/PyTorch (GPU RTX 3060 12 GB), `yt-dlp[default]` + `deno` + `imageio-ffmpeg`.
-- **Frontend (`frontend/`):** React 18 + Vite 5 + TypeScript (compatible con Node 18.19+).
-- **Datos locales (`data/`):** excluidos de git (`.gitignore`). Nunca commitear vídeos, pesos de modelos (`.pt`, `.onnx`) ni bases de datos SQLite.
+- **Backend (`backend/`):** Python 3.12 managed with `uv` (`uv sync --extra dev`), FastAPI, OpenCV, PyAV, Pillow, Ultralytics/PyTorch (CUDA, Apple Silicon MPS, or CPU), `yt-dlp[default]` + `deno` + `imageio-ffmpeg`.
+- **Frontend (`frontend/`):** React 18 + Vite 5 + TypeScript + Three.js (Node 18.19+).
+- **Local data (`data/`):** Git-ignored (`.gitignore`). Never commit match videos, model weights (`.pt`, `.pt2`, `.onnx`), or local databases/caches.
 
-## Comando de comprobación
+## Verification Commands
 
-Ejecutar antes de cada commit (según las zonas tocadas, o completo antes de validar/integrar):
+Run before committing (for the affected areas, or both before opening a PR / merging):
 
 ```bash
 # Backend (lint + tests)
@@ -20,21 +20,14 @@ cd backend && uv run ruff check . && uv run pytest
 cd frontend && npm run typecheck && npm run build
 ```
 
-## Ficheros o carpetas sensibles
+## Sensitive Paths
 
-- `.env*`, secretos/credenciales, `data/` (no debe rastrearse), ficheros de despliegue o CI (`.github/workflows/`).
+- Do not touch or commit `.env*`, secrets/credentials, `data/`, or CI/deployment workflows (`.github/workflows/`) unless explicitly requested.
 
-## Límites
+## Language & Commit Conventions
 
-- **Límite de workers en paralelo:** `2`
-- **Límite diario de hilos de Astra:** `5`
-- **Cambio "grande" a partir de:** `150` líneas de diff
+TT-data is an international open-source project. These rules override any non-English global agent defaults:
 
-## Idioma de commits, código y GitHub (sobrescribe el `AGENTS.md` global)
-
-Este proyecto es open-source con colaboradores internacionales, por lo que en **TT-data**:
-
-- **Commits y merges:** formato Conventional Commits **en inglés**, en imperativo y `< 72` caracteres (ej. `feat(export): auto-download MP4 on completion`), incluyendo `Agent: neon | astra` (y `Validated-by: opus` en merges validados).
-- **Código, comentarios, docstrings, Issues, PRs y Releases en GitHub:** **en inglés**.
-- **Interfaz web:** bilingüe ES/EN (cadenas fuente en español con traducción completa en `frontend/src/i18n/en.ts`).
-- **Conversación con el usuario:** en español.
+- **Commits & merges:** Use [Conventional Commits](https://www.conventionalcommits.org/) **in English**, imperative mood, `< 72` characters (e.g. `feat(export): auto-download MP4 on completion`).
+- **Code, comments, docstrings, GitHub Issues, PRs, and Releases:** Write **in English**.
+- **Web UI (`frontend/`):** Bilingual ES/EN — source strings in components are in Spanish, with complete English translations in `frontend/src/i18n/en.ts`. Keep both in sync whenever UI text changes (no duplicate keys).
