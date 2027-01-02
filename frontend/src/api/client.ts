@@ -599,7 +599,7 @@ export const api = {
     document.body.appendChild(a);
     a.click();
     a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    window.setTimeout(() => URL.revokeObjectURL(url), 30000);
   },
   matchFrameUrl: (id: string, t: number, w?: number) =>
     `/api/matches/${id}/frame?t=${t.toFixed(2)}${w ? `&w=${w}` : ""}`,
