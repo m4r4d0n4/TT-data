@@ -2,7 +2,7 @@
 
 Creates a complete, realistic 3-set club match ("Demo · Liga Club", 2–1: 11–8, 8–11, 11–7)
 with a playable H.264 + AAC MP4 video, calibrated virtual camera, 3D ball-only scenes,
-strokes, spin labels, scoreboard timeline, and tactical insights — all in ~2 seconds on CPU
+strokes, spin labels, scoreboard timeline, and tactical insights — all in ~4 seconds on CPU
 with zero internet access, GPU, or ML weights required.
 """
 
@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import uuid
 import wave
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -816,6 +817,7 @@ def _render_demo_video(
         cached_idle_key: tuple | None = None
         cached_idle_bytes: bytes = b""
 
+        broken_pipe = False
         try:
             for f_idx in range(total_frames):
                 t = f_idx / _FPS
@@ -880,12 +882,21 @@ def _render_demo_video(
 
                 _draw_scorebug(frame, *rm["sets"], *rm["score"], rm["me_serves"])
                 proc.stdin.write(frame.tobytes())
+        except BrokenPipeError:
+            broken_pipe = True
         finally:
-            proc.stdin.close()
-        stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-        ret = proc.wait(timeout=60)
-        if ret != 0 or not tmp_mp4.is_file():
-            raise RuntimeError(f"Demo video encoding failed ({ret}): {stderr[-300:]}")
+            with suppress(OSError):
+                proc.stdin.close()
+            proc.stdin = None
+        try:
+            _, stderr_bytes = proc.communicate(timeout=60)
+        except subprocess.TimeoutExpired as exc:
+            proc.kill()
+            proc.wait()
+            raise RuntimeError("Demo video encoding timed out") from exc
+        stderr = (stderr_bytes or b"").decode("utf-8", errors="replace")
+        if broken_pipe or proc.returncode != 0 or not tmp_mp4.is_file():
+            raise RuntimeError(f"Demo video encoding failed ({proc.returncode}): {stderr[-300:]}")
         tmp_mp4.replace(dest_mp4)
     finally:
         tmp_mp4.unlink(missing_ok=True)
@@ -927,6 +938,8 @@ def _is_demo_intact(store: Store) -> MatchSegment | None:
     scenes_dir = dest.with_name("scenes")
     idx = scenes.read(scenes_dir, scenes.signature(story_sig))
     if not idx or not scenes.spun(idx) or not (scenes_dir / "plan.json").is_file():
+        return None
+    if not dest.with_name("points.json").is_file() or not dest.with_name("spins.json").is_file():
         return None
     return match
 
