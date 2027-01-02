@@ -7,7 +7,9 @@ interface Clip {
   /** Instant to freeze for a moment, so that it is clear what the clip is about. */
   hold?: number;
   rate?: number;
-  /** Called at the end. Without it the clip repeats. */
+  /** Pause at the end and do not go on; playing again repeats the clip. */
+  stay?: boolean;
+  /** Called at the end. Without it, and without ``stay``, the clip repeats. */
   onEnd?: () => void;
 }
 type Phase = "loading" | "play" | "hold" | "done";
@@ -20,7 +22,7 @@ export function useClip(video: RefObject<HTMLMediaElement>, clip: Clip | undefin
   const [phase, setPhase] = useState<Phase>("loading");
   const end = useRef(clip?.onEnd);
   end.current = clip?.onEnd;
-  const {from, to, hold, rate = 1} = clip ?? {};
+  const {from, to, hold, rate = 1, stay = false} = clip ?? {};
   useEffect(() => {
     const v = video.current as SheetClock | null;
     if (from === undefined || to === undefined || !v) return;
@@ -40,14 +42,18 @@ export function useClip(video: RefObject<HTMLMediaElement>, clip: Clip | undefin
     play();
     rewind();
     const timer = window.setInterval(() => {
-      if (v.seeking || now === "done") return;
+      if (v.seeking) return;
       const t = v.currentTime;
-      if (now === "loading") {
+      if (now === "done") {
+        if (!stay || v.paused) return;
+        if (t >= to || t < from - .5) rewind();
+        else go("play");
+      } else if (now === "loading") {
         if (ready(t) && (t > from + .1 || ready(...opening))) { go("play"); play(); }
       } else if (now === "hold") {
         if (performance.now() >= until || !v.paused) { go("play"); play(); }
       } else if (t >= to || v.ended) {
-        if (end.current) { v.pause(); go("done"); end.current(); }
+        if (stay || end.current) { v.pause(); go("done"); end.current?.(); }
         else rewind();
       } else if (v.paused) {
         return; // paused by the user
@@ -67,6 +73,6 @@ export function useClip(video: RefObject<HTMLMediaElement>, clip: Clip | undefin
       v.keep = undefined;
       delete screen.dataset.clip;
     };
-  }, [from, to, hold, rate, video]);
+  }, [from, to, hold, rate, stay, video]);
   return phase;
 }
